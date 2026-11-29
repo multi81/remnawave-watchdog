@@ -73,7 +73,7 @@ def run_act(cmd, c=None, run=subprocess.run, timeout=None):
     c = c or panel_conf()
     if not c.get("host"):
         return {"ok": False, "error": "не знаю сервер панели"}
-    args = ["ssh", "-T", "-i", c["key"], "-p", str(c["port"]), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+    args = ["ssh", "-4", "-T", "-i", c["key"], "-p", str(c["port"]), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
             "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=yes",
             "-o", "UserKnownHostsFile=" + str(c["known_hosts"]), "root@" + c["host"], cmd]
     d = None
@@ -206,7 +206,7 @@ def result_text(kind, res, o, now):
     err = html.escape(str(res.get("error"))[:200])
     nolog = "" if res.get("log_ok", True) else " Журнал на панели НЕ записал итог — проверить диск панели."
     unknown = ("❓ Итог неизвестен: %s. На панели действие могло пройти — повторно не нажимать, смотреть журнал "
-               "(bash update_devices_v2.sh status). %s" % (err, when))
+               "(bash devices_install.sh status). %s" % (err, when))
     if kind == "p":
         if res.get("unknown"):
             return unknown

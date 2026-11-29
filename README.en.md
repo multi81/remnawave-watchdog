@@ -903,7 +903,7 @@ sandbox.
 
 Telegram username and name, subscription, node, devices and app instead
 of a bare number from the Xray log. The watchdog needs read-only access to the panel, and only to this data
-(`АДРЕС_СТОРОЖА` — watchdog address, `АДРЕС_ПАНЕЛИ` — panel server address):
+(`WATCHDOG_ADDRESS` — watchdog address, `PANEL_ADDRESS` — panel server address):
 
 ```bash
 # on the watchdog: a dedicated key
@@ -911,15 +911,63 @@ ssh-keygen -q -t ed25519 -N '' -C channel-watch-users -f /etc/channel-watch/pane
 cat /etc/channel-watch/panel_users_ed25519.pub
 # on the panel server: a read-only database script and a key that can only run it, and only from the watchdog's address
 install -m 755 panel_user_info.sh /usr/local/sbin/watch-user-info
-echo 'from="АДРЕС_СТОРОЖА",command="/usr/local/sbin/watch-user-info",restrict ssh-ed25519 AAAA… channel-watch-users' >> /root/.ssh/authorized_keys
+echo 'from="WATCHDOG_ADDRESS",command="/usr/local/sbin/watch-user-info",restrict ssh-ed25519 AAAA… channel-watch-users' >> /root/.ssh/authorized_keys
 # back on the watchdog: the panel server's host key and the panel address
-ssh-keyscan -t ed25519 АДРЕС_ПАНЕЛИ > /etc/channel-watch/panel_known_hosts
-echo '{"host": "АДРЕС_ПАНЕЛИ"}' > /etc/channel-watch/panel_users.json
+ssh-keyscan -t ed25519 PANEL_ADDRESS > /etc/channel-watch/panel_known_hosts
+echo '{"host": "PANEL_ADDRESS", "port": 22}' > /etc/channel-watch/panel_users.json
 ```
 
 Without these files everything works as before: the report shows the name from the Xray log, the node and the list. To
 have the script read the database not as `postgres` but through a dedicated read-only role, apply `panel_ro_role.sql`
 on the panel server (instructions at the top of the file); `watch-user-info` will switch to it on its own.
+
+</details>
+
+<details>
+<summary><b>📱 Device monitoring and buttons</b></summary>
+
+A daily summary: which subscriptions have more devices than their HWID limit and which fetch the subscription with an
+app that sends no HWID (the limit does not apply to them). Optionally, buttons for the over-limit cases. Everything is
+installed by `devices_install.sh`, either from your own machine (root ssh to the watchdog and the panel) or on the
+watchdog itself with `--watch-host local`.
+
+**Beforehand:** the main watchdog (`install.sh`, with Telegram settings); for buttons also `install_ddos.sh` (its
+`shieldbot` service receives the button presses). On the panel: the `watch_ro` role (`panel_ro_role.sql`, recommended),
+and `python3` for buttons. The installer checks all this itself and tells you what is missing.
+
+```bash
+# 1. monitoring: read-only access to the panel database, nothing in the panel is changed
+bash devices_install.sh install-monitor --watch-host WATCHDOG_ADDRESS --panel PANEL_ADDRESS[:PORT] [--ssh-key ~/.ssh/your_key]
+# 2. panel API token (for buttons): prints the command you use to send it from the machine where you keep it
+bash devices_install.sh token-help --panel PANEL_ADDRESS[:PORT]
+# 3. buttons
+bash devices_install.sh install-buttons --watch-host WATCHDOG_ADDRESS --panel PANEL_ADDRESS[:PORT]
+# status (token: present or not, never its value); rollback: everything or only the buttons
+bash devices_install.sh status   --watch-host … --panel …
+bash devices_install.sh rollback [buttons] --watch-host … --panel …
+```
+
+Each part gets its own key on the watchdog and one line on the panel:
+`from="watchdog address",command="/usr/local/sbin/watch-devices",restrict …` (`watch-devices-act` for buttons). The
+installer asks the watchdog for its `from=` address (`ip route get` towards the panel); if the watchdog is behind NAT,
+set it with `--watch-ip`. IPv4 only: the watchdog connects to the panel with `ssh -4`. The panel ssh port in `--panel`
+must match `"port"` in `panel_users.json` / `devices.json` (otherwise the installer stops and says so). Before anything is switched on, the new key is tried once and foreign commands must be refused. Backups
+go to `/root/watchdog-backups/devices-*/` on both servers; `rollback` restores previous files and removes only what it
+installed (from `authorized_keys` only the line it added; a line with the same tag but another `from=`, i.e. another
+watchdog, is left alone). Custom panel containers: `--panel-container DB,API`; summary hour: `--summary-hour` (default 11, Moscow time).
+
+What it looks like: a «📱 Сторож · устройства: сводка» summary with lists and "new / changed" marks; with buttons, a
+«📱 Сторож · устройства: больше лимита» message per subscription with «Убрать неактивные (N)» (remove inactive),
+«Отключить: модель · когда» (disconnect, with confirmation) and «Не трогать (7 дн.)» (leave for 7 days).
+
+- **"Disconnect" rotates the subscription keys** (the link stays the same): the client's other devices reconnect once
+  their app refreshes the subscription, which can take up to 5 hours. Try the first real "Disconnect" on a test
+  subscription. "Remove inactive" does not touch keys.
+- **The skip list** (`skip_users` / `skip_prefixes` from `banme.json` and `devices.json`) is copied to the panel at
+  install time. After changing it run `bash devices_install.sh sync-skip …`, otherwise the executor checks the old list.
+- **The API token is full power over the panel.** It lives only on the panel (`/etc/watch-act/token`, root, 600); the
+  installer never reads it. If you put it there before `install-buttons`, `rollback` leaves it (and says so):
+  `rm /etc/watch-act/token`.
 
 </details>
 

@@ -92,7 +92,7 @@ def cfg(etc=ETC):
 def fetch(c, run=subprocess.run):
     if not c.get("host"):
         return None
-    cmd = ["ssh", "-T", "-i", c["key"], "-p", str(c["port"]), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+    cmd = ["ssh", "-4", "-T", "-i", c["key"], "-p", str(c["port"]), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
            "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + c["known_hosts"], "root@" + c["host"]]
     try:
         r = run(cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Сторож: превышение лимита устройств и подписки без HWID — ТОЛЬКО ЧТЕНИЕ базы панели Remnawave (Postgres в контейнере
-# remnawave-db). Владелец 27.11: «давай клиенты сначала сделаем слежение превышения на сторож, пока только мониторинг».
+# remnawave-db).
 # Ставится на сервер панели: install -m 755 panel_devices.sh /usr/local/sbin/watch-devices и вызывается только своим
 # ключом сторожа (отдельным от watch-user-info):
 #   from="<адрес сторожа>",command="/usr/local/sbin/watch-devices",restrict ... в /root/.ssh/authorized_keys
