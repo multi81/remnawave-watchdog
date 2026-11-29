@@ -193,6 +193,21 @@ layered checks comes from [rkn-block-checker](https://github.com/MayersScott/rkn
 ## 🆕 What's new
 
 <details>
+<summary><b>🔘 29.11.2026 — buttons for extra devices</b></summary>
+
+(`devicebot.py`, `panel_devices_act.py`, changes to `devicewatch.py` and `shieldbot.py`; tests — `test_device_buttons.py`).
+When a subscription has more devices than its HWID limit, a message with buttons arrives during working hours:
+"Remove inactive (N)" — devices not seen for 30+ days; "Disconnect: model · last seen" — only when active devices exceed
+the limit: deletes the chosen device and rotates the subscription keys keeping the link (`revokeOnlyPasswords`), with a
+confirmation and a warning that allowed devices reconnect after the subscription refreshes; "Leave alone (7 days)". A
+narrow executor on the panel does the work (`watch-devices-act`, its own key with `from=`/`command=`/`restrict`, the API
+token only on the panel, root 600 file): it re-checks the subscription, limit, own-users list, device ownership and the
+excess, has a daily action cap, logs before and after each action and verifies the subscription link before and after
+the key rotation.
+
+</details>
+
+<details>
 <summary><b>📱 27.11.2026 — device monitoring</b></summary>
 
 (`devicewatch.py`, `panel_devices.sh`, tests — `test_devicewatch.py`). Monitoring

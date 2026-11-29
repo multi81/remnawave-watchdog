@@ -8,6 +8,8 @@
   * команды в чате: /shield — что где заблокировано и включено, /unblock — снять блокировки (тоже кнопкой);
   * сверка с нашими клиентами: перед предложением ноды отвечают, кто из подозрительных — наш клиент
     (по журналу Xray за сутки); «Заблокировать» берёт только чужих, наших — отдельная кнопка «всех» с предупреждением.
+  * кнопки к превышению лимита устройств (задание 29.11) — вид «devices», callback «dv:…», разбирает devicebot.py
+    (те же проверки чата, отправителя, одноразовости и срока; выполняет watch-devices-act на панели своим ключом).
 Работает постоянно (служба channel-watch-shieldbot): читает обновления бота длинным опросом. Без внешних зависимостей.
 Запуск: shieldbot.py           — служба
         shieldbot.py --status  — то же, что /shield, в консоль
@@ -403,8 +405,9 @@ def all_status(hs=None, run=run_ctl):
     return out
 
 
-def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offers_path=OFFERS_FILE):
-    """Одно обновление Telegram. -> что сделано (строка для журнала) или None."""
+def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offers_path=OFFERS_FILE, dv_run=None):
+    """Одно обновление Telegram. -> что сделано (строка для журнала) или None. dv_run — исполнитель кнопок
+    устройств (watch-devices-act на панели; None — devicebot.run_act)."""
     now = now or time.time()
     cq = upd.get("callback_query")
     if cq:
@@ -414,6 +417,9 @@ def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offe
         if frm != chat or cchat != chat:
             tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Нет доступа"})
             return "кнопка от чужого (%s) — отказ" % frm
+        if parts and parts[0] == "dv":   # кнопки к превышению лимита устройств (devicebot, предлагает devicewatch)
+            import devicebot
+            return devicebot.handle_cb(cq, parts, chat, tg=tg, now=now, offers_path=offers_path, run=dv_run)
         if len(parts) != 3 or parts[0] != "sh" or parts[2] not in ACTIONS:
             tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Не понимаю кнопку"})
             return "непонятная кнопка"
