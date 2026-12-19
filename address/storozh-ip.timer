@@ -1,0 +1,8 @@
+[Unit]
+Description=Check Storozh node addresses every five minutes
+[Timer]
+OnActiveSec=300
+OnUnitActiveSec=300
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

@@ -15,6 +15,8 @@ It looks at your VPN the way a client inside Russia sees it and tells you in Tel
 
 [Features](#-features) · [Telegram messages](#-what-it-looks-like-in-telegram) · [Installation](#-installation) · [Configuration](#%EF%B8%8F-configuration) · [Security](#-security)
 
+[IP monitoring](address/README.en.md)
+
 </div>
 
 ---
@@ -25,9 +27,22 @@ same path your clients do: through every entry (tile) of the subscription, to th
 
 - 🇷🇺 **A view from inside Russia:** sees blocking, connection freezes (DPI) and DNS spoofing that are invisible from abroad.
 - 🧠 **Explains, not just alarms:** is it blocking or a broken node, an attack or just clients downloading a lot?
-- 🤝 **Never acts on its own:** blocking addresses or cutting traffic happens only when you press a button in Telegram.
-- 🪶 **Lightweight:** Python 3 and stock Ubuntu utilities, no packages or databases; 1 CPU core and 1 GB of RAM are enough; opens no inbound ports.
+- 🤝 **Operator control.** The operator decides whether to block traffic.
+- 🪶 **Base installation** uses Python and standard Ubuntu tools. Outbound checks require no inbound port.
 
+## 🧭 Node IP changes
+
+After a provider moves a server, DNS can point to its new address while the collector keeps polling the old one. Three optional modules help verify the move. Enable each separately.
+
+| Module | What it checks | What changes |
+|---|---|---|
+| **[DNS monitoring](address/README.en.md#dns)** | Two resolvers, repeated observation, a pinned SSH host key and fresh metrics | Alerts by default. In `auto` mode only the metrics collector follows the new address |
+| **[Address confirmation](address/README.en.md#proof)** | The node connects back over mTLS. The watchdog checks the certificate and the observed source address | Records a result for a local report. Requires a separate inbound TCP port on the watchdog |
+| **[Shield trust lists](address/README.en.md#trust)** | The effective address set must stay the same when separating fixed entries from node addresses | Backs up the original files and reverts an unconfirmed split after three minutes |
+
+> **A DNS change never grants Shield privileges.** Start with alerts on a single node. Compare the callback report against your inventory before changing trust.
+
+[Setup guide](address/README.en.md) · [Recovery](address/README.en.md#rollback) · [Tests](address/README.en.md#tests)
 
 ## ✨ Features
 
@@ -191,6 +206,15 @@ layered checks comes from [rkn-block-checker](https://github.com/MayersScott/rkn
 </details>
 
 ## 🆕 What's new
+
+<details open>
+<summary><b>🧭 19 Dec 2026 — IP changes, mTLS callbacks and Shield rollback</b></summary>
+
+The [address directory](address/README.en.md) contains optional services and tests. Start with DNS monitoring without changing firewall rules. Callbacks require an exchange of public certificates. Splitting trust lists requires a manual start and confirmation. The new services are opt-in.
+
+> **If you monitor devices**, move all additional exclusions and working hours into `devices.json` before upgrading. Then run `bash devices_install.sh sync-skip …` with your server options. The summary no longer includes concurrent connection counts from an external source.
+
+</details>
 
 <details>
 <summary><b>🔘 29.11.2026 — buttons for extra devices</b></summary>
@@ -963,7 +987,8 @@ What it looks like: a «📱 Сторож · устройства: сводка�
 - **"Disconnect" rotates the subscription keys** (the link stays the same): the client's other devices reconnect once
   their app refreshes the subscription, which can take up to 5 hours. Try the first real "Disconnect" on a test
   subscription. "Remove inactive" does not touch keys.
-- **The skip list** (`skip_users` / `skip_prefixes` from `banme.json` and `devices.json`) is copied to the panel at
+- **When upgrading**, move all extra exclusions and working hours into `devices.json`. Run `sync-skip` before enabling buttons.
+- **The skip list** (`skip_users` / `skip_prefixes` from `devices.json`) is copied to the panel at
   install time. After changing it run `bash devices_install.sh sync-skip …`, otherwise the executor checks the old list.
 - **The API token is full power over the panel.** It lives only on the panel (`/etc/watch-act/token`, root, 600); the
   installer never reads it. If you put it there before `install-buttons`, `rollback` leaves it (and says so):
@@ -1145,7 +1170,9 @@ sent there.
 
 ## 🧪 Tests
 
-No network and no root needed, on any machine with Python 3.10+:
+The mTLS tests require OpenSSL and local loopback access.
+
+No external network and no root needed, on any machine with Python 3.10+:
 
 ```bash
 for t in test_*.py; do python3 $t | tail -1; done

@@ -3,3 +3,10 @@ __pycache__/
 *.log
 .env
 keys/
+*.pem
+*.key
+*.bundle
+/address/*.json
+/address/pins
+/address/peers/
+/address/*.before

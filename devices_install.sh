@@ -67,7 +67,7 @@ devices_install.sh — слежение за устройствами (лими�
   token-help        напечатать команду, которой вы сами кладёте токен API на панель (ничего не выполняет)
   install-buttons   поставить кнопки (после install-monitor и токена); можно повторять
   status            состояние на обоих серверах (токен — только есть/нет)
-  sync-skip         заново переложить список своих (banme.json + devices.json) на панель
+  sync-skip         заново переложить список своих (devices.json) на панель
   rollback [buttons|all]   убрать поставленное установщиком (по умолчанию всё: сначала кнопки, потом слежение)
   help              эта справка
 
@@ -653,7 +653,7 @@ systemctl list-timers channel-watch-devices.timer --no-pager | head -n 3" \
 }
 
 # ---------- кнопки ----------
-di_sync_skip() {   # свои — те же, что пропускает сторож (banme.json + devices.json); через stdin
+di_sync_skip() {   # свои — те же, что пропускает сторож (devices.json); через stdin
   rf1 "cd $(di_q "$OPT") && python3 -c 'import json, devicewatch; c = devicewatch.cfg(); print(json.dumps({k: c[k] for k in (\"skip_users\", \"skip_prefixes\")}, ensure_ascii=False))'" \
     | pnl "$(di_pre)
 r_mkdir act /etc/watch-act 700 rmdir

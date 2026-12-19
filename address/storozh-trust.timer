@@ -1,0 +1,9 @@
+[Unit]
+Description=Storozh trust confirmation deadline
+[Timer]
+OnBootSec=10s
+OnCalendar=*-*-* *:*:00/5
+AccuracySec=1s
+Unit=storozh-trust.service
+[Install]
+WantedBy=timers.target

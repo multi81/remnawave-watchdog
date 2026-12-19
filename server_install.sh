@@ -144,6 +144,8 @@ if os.path.exists(conf):
         old = json.load(open(conf, encoding="utf-8"))
     except ValueError:
         sys.exit("не читается %s — исправьте или удалите его и запустите снова" % conf)
+if old.get("split_trust"):
+    sys.exit("Split trust enabled: review address/README.md before reinstalling Shield")
 extra, bad = [], []
 for x in allow_raw.replace(",", " ").split():
     try:

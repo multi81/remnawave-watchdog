@@ -923,6 +923,16 @@ def dispatch(argv, c, st, data=None):
     if cmd == "allow-sync" and not a:
         if data is None:
             raise ValueError("список своих не передан")
+        # Re-read under the shared lock. A staged role split must not be overwritten
+        # by a sync request that started before the local transaction.
+        current = cfg()
+        if current.get("split_trust"):
+            proposed, bad = parse_allow_sync(data)
+            existing = allow_items(current) + current["allow_sync"]
+            if bad or not proposed or networks(proposed) != networks(existing):
+                raise ValueError("split trust: address change requires local review")
+            return {"ok": True, "applied": table_state() is not False, "n": len(existing),
+                    "refused_total": 0, "unblocked": [], "unchanged": True}
         return cmd_allow_sync(c, data, st)
     if cmd == "scan-mode" and len(a) == 1:
         return cmd_scan_mode(c, st, a[0])

@@ -363,7 +363,7 @@ env = Env()
 W, P = "rf1.invalid", "panel.invalid"
 env.put(W, "/opt/channel-watch/shieldbot.py", "old shield\n")
 env.put(W, "/opt/channel-watch/probe.py", "probe\n")
-env.put(W, "/etc/channel-watch/banme.json", "{}\n")
+env.put(W, "/etc/channel-watch/other.json", "{}\n")
 env.put(W, "/etc/systemd/system/channel-watch-shieldbot.service", "[Service]\n")
 AK0 = "ssh-ed25519 AAAAalien1 admin@laptop\nssh-ed25519 AAAAalien2 backup\n"
 env.put(P, "/root/.ssh/authorized_keys", AK0)
@@ -433,8 +433,8 @@ check("rollback rf1: прежний shieldbot возвращён, devicebot/devi
       and not os.path.exists(env.f(W, "/etc/systemd/system/channel-watch-devices.service.d")))
 check("rollback rf1: devices.json менялся после установки — оставлен, с объяснением",
       env.read(W, "/etc/channel-watch/devices.json") == '{"enabled": true, "summary_hour": 9}\n' and "менялся после установки" in out)
-check("rollback rf1: чужое не тронуто (probe.py, banme.json, юнит shieldbot)",
-      env.read(W, "/opt/channel-watch/probe.py") == "probe\n" and env.read(W, "/etc/channel-watch/banme.json") == "{}\n"
+check("rollback rf1: чужое не тронуто (probe.py, other.json, юнит shieldbot)",
+      env.read(W, "/opt/channel-watch/probe.py") == "probe\n" and env.read(W, "/etc/channel-watch/other.json") == "{}\n"
       and env.read(W, "/etc/systemd/system/channel-watch-shieldbot.service") == "[Service]\n")
 check("rollback: таймер выключен, shieldbot перезапущен",
       "systemctl disable --now channel-watch-devices.timer" in env.sc_log()

@@ -11,14 +11,14 @@
 программа без HWID, обновляющая подписку в ту же минуту, что и программа с HWID (подробно — в шапке panel_devices.sh).
 
 Как читаем (настройки — /etc/channel-watch/devices.json, необязателен):
-  * свои — пропускаем: служебные пользователи и подписки владельца, списки skip_users / skip_prefixes из banme.json;
-    те же списки в devices.json ДОБАВЛЯЮТСЯ к ним (не заменяют);
+  * свои — пропускаем: служебные пользователи и подписки владельца, списки skip_users / skip_prefixes из devices.json;
+    эти списки дополняют встроенные исключения;
   * превышение — устройств больше лимита (свой лимит или общий запасной панели; 0 — без ограничения, не в счёт);
   * без HWID — названия программ (INCY, Happ, v2rayNG …); если устройств уже столько, сколько разрешено, строка
     помечена «упёрся в лимит?»: возможно, панель просто не записала новое устройство, а программа HWID шлёт;
   * прочие запросы (браузер, превью Telegram, curl …) — только счёт, без пользователей;
   * сводка — раз в день с summary_hour до work_to МСК: оба списка, «новое» и «изменилось» — по сравнению с прошлой
-    сводкой; у подписок без HWID — сколько чужих адресов одновременно видел banme за сутки (если есть его состояние);
+    сводкой;
     первая — в ближайшее окно (поставили после 11 — назавтра); не успели до work_to — назавтра;
   * сразу — только если alert_new_over (по умолчанию выключено): новое превышение больше чем на одно устройство,
     в рабочие часы work_from–work_to МСК, по каждой подписке один раз (снова — если устройств стало больше);
@@ -42,15 +42,14 @@ import time
 
 ETC = "/etc/channel-watch"
 STATE_FILE = "/var/lib/channel-watch/devices_state.json"
-BANME_STATE = "/var/lib/channel-watch/banme_state.json"
 MSK = dt.timezone(dt.timedelta(hours=3))
 DEFAULTS = {
     "enabled": True, "host": "", "port": 22,
     "key": ETC + "/panel_devices_ed25519", "known_hosts": ETC + "/panel_known_hosts",
     "summary_hour": 11, "work_from": 11, "work_to": 19,
     "alert_new_over": False, "fail_alert_runs": 3, "max_lines": 25,
-    "skip_users": ["watchdog", "hwid-canary"],   # свои служебные — в banme.json / devices.json
-    "skip_prefixes": [],   # подписки владельца — в banme.json (там они уже заданы)
+    "skip_users": ["watchdog", "hwid-canary"],   # свои служебные — в devices.json
+    "skip_prefixes": [],   # подписки владельца — в devices.json
     # кнопки к превышению (devicebot, нажатия принимает shieldbot): ключ watch-devices-act, предложений в день
     "buttons": True, "act_key": ETC + "/panel_act_ed25519", "max_offers_day": 5,
     "offers_budget": 200,   # с на проход кнопок (служба 420 с; один list — до 60 с)
@@ -68,13 +67,8 @@ def _load(path):
 
 
 def cfg(etc=ETC):
-    """Свои списки — из banme.json (одно место для владельца и служебных), сервер — из panel_users.json,
-    поверх всего — devices.json (его списки пропуска добавляются к спискам banme.json)."""
+    """Адрес панели из panel_users.json, настройки и дополнительные исключения из devices.json."""
     c = dict(DEFAULTS)
-    banme = _load(os.path.join(etc, "banme.json"))
-    for k in LISTS + ("work_from", "work_to"):
-        if k in banme:
-            c[k] = banme[k]
     pu = _load(os.path.join(etc, "panel_users.json"))
     if pu.get("host"):
         c["host"], c["port"] = pu["host"], pu.get("port", 22)
@@ -157,18 +151,6 @@ def classify(data, c):
     return {"over": over, "nohwid": nohwid, "other": other}
 
 
-def banme_simul(path=BANME_STATE):
-    """{username: (наибольшее число чужих адресов в одном нарушении за сутки, сильных нарушений)} из состояния banmewatch.
-    Сами адреса там не хранятся — только счёт."""
-    out = {}
-    for d in _load(path).get("day") or []:
-        if not isinstance(d, dict) or not d.get("user"):
-            continue
-        m, s = out.get(d["user"], (0, 0))
-        out[d["user"]] = (max(m, _int(d.get("foreign"))), s + (1 if d.get("strong") else 0))
-    return out
-
-
 def mark(kind, uid, cur, prev):
     """'' | 'новое' | 'изменилось (было …)' — по сравнению с прошлой сводкой. prev None — сравнивать не с чем."""
     if prev is None:
@@ -197,8 +179,7 @@ def _date(ts):
         return "—"
 
 
-def summary(cur, prev, c, now, simul=None, stale=False):
-    simul = simul or {}
+def summary(cur, prev, c, now, stale=False):
     head = "📱 <b>Сторож · устройства: сводка</b> (только наблюдение, ничего не блокируется)"
     lines = [head]
     if stale:
@@ -222,12 +203,10 @@ def summary(cur, prev, c, now, simul=None, stale=False):
     for uid, x in nh[:n]:
         m = mark("nohwid", uid, x, prev)
         lim = "%s%s" % (x["limit"], " (общий)" if x.get("common") else "")
-        b = simul.get(x["username"])
-        bm = ("; banme: до %d чужих адресов одновременно, сильных %d" % tuple(b)) if b and b[0] else ""
         at = "; упёрся в лимит? (возможно, панель не записала новое устройство)" if x.get("at_limit") else ""
-        lines.append("• %s — %s; устройств %d, лимит %s; запрос %s%s%s%s"
+        lines.append("• %s — %s; устройств %d, лимит %s; запрос %s%s%s"
                      % (_who(x), html.escape(", ".join(x["families"])), x["devices"], lim, _date(x["last_request"]),
-                        at, bm, (" — " + m) if m else ""))
+                        at, (" — " + m) if m else ""))
     if len(nh) > n:
         lines.append("… и ещё %d" % (len(nh) - n))
     if not nh:
@@ -359,7 +338,7 @@ def save_state(state, path=STATE_FILE):
     os.replace(tmp, path)
 
 
-def run(argv, c, state, data, now, send, log=lambda line: None, simul=None, make=None, snoozed=None, checkpoint=None):
+def run(argv, c, state, data, now, send, log=lambda line: None, make=None, snoozed=None, checkpoint=None):
     """Один проход: -> state (изменённый). data — ответ watch-devices или None. make — кнопки (None — без них)."""
     today = msk(now).strftime("%Y-%m-%d")
     hour = msk(now).hour
@@ -387,7 +366,7 @@ def run(argv, c, state, data, now, send, log=lambda line: None, simul=None, make
     due = c["summary_hour"] <= hour < c["work_to"] and state.get("summary_day") != today
     if (forced or due) and state.get("cur") is not None:
         stale = now - state.get("cur_ts", 0) > 6 * 3600
-        res = send(summary(state["cur"], state.get("prev"), c, now, simul, stale))
+        res = send(summary(state["cur"], state.get("prev"), c, now, stale))
         log("devices: сводка %s" % {"ok": "отправлена",
                                     "bad": "отвергнута Telegram (часть могла уйти), повторять не будем"}
             .get(res, "НЕ отправлена (%s), повтор через час" % res))
@@ -416,7 +395,7 @@ def main(argv):
     if c.get("buttons", True) and os.path.exists(c.get("act_key") or ""):
         import devicebot
         make, snz = make_offer(c, now, dry), devicebot.snoozed(now=now)
-    run(argv, c, state, fetch(c), now, send, log, banme_simul(), make, snz, None if dry else (lambda: save_state(state)))
+    run(argv, c, state, fetch(c), now, send, log, make, snz, None if dry else (lambda: save_state(state)))
     if not dry:
         save_state(state)
     return 0

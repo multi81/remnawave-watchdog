@@ -1,0 +1,9 @@
+[Unit]
+Description=Check direct node address every five minutes
+[Timer]
+OnActiveSec=300
+OnUnitActiveSec=300
+RandomizedDelaySec=15
+AccuracySec=3
+[Install]
+WantedBy=timers.target

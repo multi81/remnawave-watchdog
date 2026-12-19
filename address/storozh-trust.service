@@ -1,0 +1,16 @@
+[Unit]
+Description=Restore unconfirmed Storozh trust transaction locally
+Before=storozh-shield.service
+After=local-fs.target
+ConditionPathExists=/var/lib/storozh-trust/pending.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/storozh-trust/trust.py expire
+TimeoutStartSec=55
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

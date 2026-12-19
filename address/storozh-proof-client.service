@@ -1,0 +1,28 @@
+[Unit]
+Description=Storozh outbound address proof (observation only)
+After=network-online.target
+[Service]
+DynamicUser=yes
+LoadCredential=identity.key:/etc/storozh-proof/identity.key
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+MemoryMax=80M
+CPUQuota=10%
+TasksMax=14
+LimitNOFILE=64
+LimitCORE=0
+Type=oneshot
+TimeoutStartSec=24
+ExecStart=/usr/bin/python3 -I -B /opt/storozh-proof/proof.py send

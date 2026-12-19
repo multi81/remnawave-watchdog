@@ -79,30 +79,22 @@ check("в записях нет адресов", not IP_RE.search(json.dumps(cur
 
 # ---------- настройки ----------
 with tempfile.TemporaryDirectory() as t:
-    json.dump({"skip_users": ["svc_one"], "skip_prefixes": ["own_"], "our_ips": ["1.2.3.4"]},
-              open(os.path.join(t, "banme.json"), "w", encoding="utf-8"))
+    json.dump({"skip_users": ["svc_one"], "skip_prefixes": ["own_"]},
+              open(os.path.join(t, "devices.json"), "w", encoding="utf-8"))
     json.dump({"host": "10.9.9.9", "port": 2222}, open(os.path.join(t, "panel_users.json"), "w", encoding="utf-8"))
     c1 = d.cfg(t)
-    check("свои списки — из banme.json", c1["skip_users"] == ["svc_one"] and c1["skip_prefixes"] == ["own_"])
+    check("свои списки — из devices.json", c1["skip_users"] == d.DEFAULTS["skip_users"] + ["svc_one"] and c1["skip_prefixes"] == ["own_"])
     check("сервер — из panel_users.json, ключ свой (новый)", c1["host"] == "10.9.9.9" and c1["port"] == 2222
           and c1["key"].endswith("panel_devices_ed25519") and c1["known_hosts"].endswith("panel_known_hosts"))
     check("по умолчанию: сводка в 11, сразу — выключено, включено", c1["summary_hour"] == 11
           and c1["alert_new_over"] is False and c1["enabled"] is True)
-    json.dump({"skip_users": ["svc_two"], "alert_new_over": True, "enabled": False},
+    json.dump({"skip_prefixes": ["own_"], "skip_users": ["svc_two"], "alert_new_over": True, "enabled": False},
               open(os.path.join(t, "devices.json"), "w", encoding="utf-8"))
     c2 = d.cfg(t)
-    check("devices.json поверх, списки пропуска добавляются", c2["skip_users"] == ["svc_one", "svc_two"]
+    check("devices.json поверх, списки пропуска добавляются", c2["skip_users"] == d.DEFAULTS["skip_users"] + ["svc_two"]
           and c2["skip_prefixes"] == ["own_"] and c2["alert_new_over"] and not c2["enabled"])
-    check("банме-адреса в настройки устройств не попадают", "our_ips" not in c2)
     check("свои из devices.json пропускаются", "x" not in d.classify(
         {"over": [over("x", "svc_two", 1, 5)], "nohwid": []}, c2)["over"])
-    # состояние banme: только счёт адресов
-    json.dump({"day": [{"ts": 1, "user": "test_eps", "score": 50, "strong": True, "foreign": 3, "dropped": 0},
-                       {"ts": 2, "user": "test_eps", "score": 40, "strong": False, "foreign": 1, "dropped": 1}]},
-              open(os.path.join(t, "banme_state.json"), "w", encoding="utf-8"))
-    simul = d.banme_simul(os.path.join(t, "banme_state.json"))
-    check("banme: наибольшее число чужих адресов и сильные", simul == {"test_eps": (3, 1)})
-    check("banme: нет файла — пусто", d.banme_simul(os.path.join(t, "nope.json")) == {})
 
 # ---------- получение: ssh без слов ----------
 calls = []
@@ -134,14 +126,14 @@ check("программы изменились", d.mark("nohwid", "10", cur["noh
 check("то же — без отметки", d.mark("nohwid", "13", cur["nohwid"]["13"], prev) == "")
 
 # ---------- сводка ----------
-s = d.summary(cur, prev, C, WORK, {"test_eps": (3, 1)})
+s = d.summary(cur, prev, C, WORK)
 check("сводка: оба списка с числами", "Больше устройств, чем лимит: 2" in s and "без HWID (лимит на них не действует): 4" in s)
 check("сводка: 5 из 3, tg", "<b>test_alpha</b> · tg 111 — 5 из 3" in s)
 check("сводка: новое и изменилось", "test_beta" in s and "— новое" in s and "изменилось (было 4)" in s)
 check("сводка: программы и общий лимит", "Happ, v2rayNG" in s and "лимит 3;" in s and "лимит 5 (общий)" in s)
 check("сводка: упёрся в лимит", s.count("упёрся в лимит?") == 1 and "<b>test_full</b>" in s)
 check("сводка: прочие запросы без пользователей", "Mozilla — польз. 4, запросов 9" in s and "(пусто) — польз. 1" in s)
-check("сводка: banme — счёт адресов", "banme: до 3 чужих адресов одновременно, сильных 1" in s)
+check("сводка: клиент без HWID", "test_eps" in s and "Nimbo" in s)
 check("сводка: итог по программам", "Программы без HWID:" in s and "Nimbo 1" in s)
 check("сводка: ушедшее превышение", "Превышение ушло: 1" in s)
 check("сводка: адресов нет", not IP_RE.search(s))
