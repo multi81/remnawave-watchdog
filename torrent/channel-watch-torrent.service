@@ -1,0 +1,13 @@
+[Unit]
+Description=Torrent Watch reports (observation only)
+ConditionPathExists=/etc/channel-watch/torrent.key
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/channel-watch/torrentwatch.py
+TimeoutStartSec=120
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/var/lib/channel-watch -/var/log/channel-watch.log

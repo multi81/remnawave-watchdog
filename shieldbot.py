@@ -420,6 +420,15 @@ def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offe
         if parts and parts[0] == "dv":   # кнопки к превышению лимита устройств (devicebot, предлагает devicewatch)
             import devicebot
             return devicebot.handle_cb(cq, parts, chat, tg=tg, now=now, offers_path=offers_path, run=dv_run)
+        if parts and parts[0] == "tl":   # разметка торрентов (torrentwatch): только запись метки, никаких действий
+            try:
+                import torrentwatch
+            except ModuleNotFoundError as exc:
+                if exc.name != "torrentwatch":
+                    raise
+                tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Модуль не установлен"})
+                return "разметка недоступна"
+            return torrentwatch.handle_cb(cq, parts, chat, tg=tg, now=now, offers_path=offers_path)
         if len(parts) != 3 or parts[0] != "sh" or parts[2] not in ACTIONS:
             tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Не понимаю кнопку"})
             return "непонятная кнопка"

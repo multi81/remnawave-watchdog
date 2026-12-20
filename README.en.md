@@ -44,6 +44,14 @@ After a provider moves a server, DNS can point to its new address while the coll
 
 [Setup guide](address/README.en.md) · [Recovery](address/README.en.md#rollback) · [Tests](address/README.en.md#tests)
 
+## 🔎 Torrent Watch · optional
+
+Which accounts showed patterns consistent with BitTorrent? The daily Telegram report shows scores and reasons.
+Review a row and mark **Torrent**, **Not a torrent** or **Unsure**. Labels feed a weekly report only.
+Game downloads can look similar. **No automatic blocking.**
+
+[Setup, privacy and rollback](torrent/README.en.md) · [Scoring code](torrentwatch.py) · [Beacon tests](test_torrent_beacon.py)
+
 ## ✨ Features
 
 <details>
@@ -208,6 +216,14 @@ layered checks comes from [rkn-block-checker](https://github.com/MayersScott/rkn
 ## 🆕 What's new
 
 <details open>
+<summary><b>🔎 20 Dec 2026 — Torrent Watch</b></summary>
+
+- Opt in per node. The beacon reads the existing Xray access log locally and reports counters under weekly, per-node pseudonyms.
+- Daily Telegram review, manual labels and weekly totals. [Setup and dry run](torrent/README.en.md).
+
+</details>
+
+<details>
 <summary><b>🧭 19 Dec 2026 — IP changes, mTLS callbacks and Shield rollback</b></summary>
 
 The [address directory](address/README.en.md) contains optional services and tests. Start with DNS monitoring without changing firewall rules. Callbacks require an exchange of public certificates. Splitting trust lists requires a manual start and confirmation. The new services are opt-in.

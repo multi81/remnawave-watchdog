@@ -16,6 +16,14 @@
   knocks — кто за сутки стучался в закрытые порты (по журналу ufw, только SYN): адрес, сколько разных портов, сколько
            раз, стучался ли на 80/443/8443. Из этого сторож собирает свой список сканеров «по поведению».
 
+С 06.12.2026 ещё раздел torrent (только там, где создали папку состояния
+/var/lib/node-beacon-torrent): признаки торрента по журналу подключений Xray — по пользователю одни числа
+(рой пиров, порты, UDP, метка TORRENT, обращения к серверам поиска пиров и трекерам), без адресов и имён сайтов.
+С 07.12 (раздел v2) вместо номера пользователя — псевдоним HMAC с ключом /etc/node-beacon/torrent.key (без ключа
+раздела с пользователями нет: reason no_key); ключ у каждой ноды свой (выведен из общего ключа сторожа по имени ноды),
+псевдоним меняется раз в неделю. Его читает torrentwatch.py на сервере сторожа (у него общий ключ).
+Весь маячок держится в 60 КБ (fit_beacon): сторож читает до 64 КБ.
+
 Песочница юнита (beacon_install.sh) ставит ProtectHome=yes: на ноде, где docker настроен своим context в /root/.docker
 (docker context use), docker CLI его не увидит, и поля xray и mptcp_listeners_ct будут None. Там ставить маячок с ключом
 --home-ro (ProtectHome=read-only).
@@ -464,6 +472,759 @@ def dns(now=None):
     return out
 
 
+# ---------- torrent: признаки торрента по журналу подключений Xray (с 06.12.2026, только наблюдение) ----------
+# Читаем /var/log/remnanode/access.log с запомненного места и считаем по каждому пользователю (номер после «email:»)
+# окна 5 мин / 30 мин / сутки. Наружу — только номер пользователя и числа: ни адресов, ни имён сайтов. Внутри адреса
+# — 4-байтные отпечатки blake2b с солью из файла состояния (соль меняется раз в неделю вместе со всем состоянием).
+# Это не обезличивание: соль лежит рядом (папка root 0700), перебором 2^32 адреса восстановимы — отпечатки нужны,
+# чтобы не держать сами адреса в памяти и на диске дольше нужного, а наружу уходят только числа.
+# Включается только там, где есть папка состояния (drop-in StateDirectory= в torrent/node-beacon.conf): без неё
+# раздела нет совсем, маячок как прежний. Время окон — по строкам журнала (часовой пояс контейнера не важен).
+TOR_LOG = "/var/log/remnanode/access.log"
+TOR_STATE_DIR = "/var/lib/node-beacon-torrent"
+TOR_HOSTS = "/etc/node-beacon/torrent-hosts.txt"   # необязательный: «boot|tracker|launcher имя-или-адрес» построчно
+TOR_READ_MAX = 48 << 20     # не больше стольких байт журнала за прогон
+TOR_FIRST_READ = 8 << 20    # первый прогон (нет состояния) — только хвост журнала
+TOR_TIME_MAX = 25.0         # секунд на чтение за прогон (юнит маячка ждёт 120 с на всё)
+TOR_RUN_MAX = 95.0          # от старта процесса маячка: позже счётчик не работает (юнит убьёт всё на 120 с)
+TOR_RESERVE = 15.0          # секунд после чтения — на окна, состояние и запись (замер стенда при пределах ниже — до 3 с)
+TOR_ENTRIES_MAX = 300000    # отпечатков во всех минутных корзинах вместе (с ценой самих наборов); дальше — mem_cap
+TOR_SET_COST = 3            # пустой набор в Python ~216 байт — как 3 отпечатка (корзин много, наборы в них мелкие)
+TOR_AHEAD = 3               # строка «из будущего» — дальше стольких минут от ожидаемого времени журнала
+TOR_SECTION_MAX = 16000     # байт раздела в JSON (сторож читает маячок целиком до 64 КБ)
+BEACON_MAX = 60000          # весь маячок не больше — иначе прежний сторож не разберёт его вовсе
+TOR_TOP = 30                # верхних по числу пиров — всегда, остальные — только с признаками
+TOR_USERS_MAX = 80
+TOR_BUCKET_MAX = 4000       # отпечатков в одном наборе минутной корзины
+TOR_DAY_USER = 3000         # разных пиров за сутки на пользователя (дальше — «не меньше»)
+TOR_DAY_TOTAL = 100000      # на всех вместе
+TOR_SALT_DAYS = 7
+TOR_COLS = ("p5", "pp5", "n5", "p30", "pp30", "d24", "npm", "c30", "g30", "udp", "ud", "tl", "ta", "boot", "trk",
+            "lch", "blk", "lines")
+# порты игр и звонков (раздел 2.6): в рой не идут, по их доле — понижение балла (считает сторож по c30/g30)
+TOR_GAME = ((27000, 27100), (3074, 3074), (6112, 6112), (7000, 8000), (3478, 3481), (19302, 19309))
+# порты служб: не пиры вовсе (Telegram/WhatsApp, пуш Google/Apple, Kaspersky, обновления Windows, кошельки, VPN,
+# альтернативные порты HTTPS у CDN, Zoom)
+TOR_SERVICE = frozenset((5222, 5223, 5228, 5229, 5230, 1443, 7680, 8333, 30303, 1194, 51820, 8080, 8443, 8880, 2053,
+                         2083, 2087, 2096, 4244, 8801, 8802))
+TOR_BOOT_NAMES = ("router.bittorrent.com", "router.utorrent.com", "dht.transmissionbt.com", "dht.libtorrent.org",
+                  "router.bitcomet.com", "dht.aelitis.com")
+# адреса тех же серверов (разрешены 25.11; могут смениться — свежие можно добавить в TOR_HOSTS)
+TOR_BOOT_IPS = ("67.215.246.10", "212.129.33.59", "87.98.162.88", "82.221.103.244", "185.157.221.247", "54.156.25.148")
+TOR_TRACKERS = ("torrent.ubuntu.com", "bttracker.debian.org", "opentrackr.org", "openbittorrent.com", "webtorrent.dev",
+                "btorrent.xyz", "openwebtorrent.com", "fastcast.nz", "t-ru.org", "torrent.eu.org", "stealth.si",
+                "demonii.com", "explodie.org", "tracker.leechers-paradise.org")
+TOR_TRACKER_PREFIX = ("tracker.", "tracker1.", "tracker2.", "announce.", "retracker.", "bt.", "bt1.", "bt2.", "bt3.",
+                      "bt4.")
+TOR_LAUNCHERS = ("gaijin.net", "gaijin.ru", "warthunder.com", "warthunder.ru", "enlisted.net", "crossout.net",
+                 "wargaming.net", "lesta.ru", "battle.net", "blizzard.com")
+# номер пользователя — только число (email в Remnawave — номер): имя вида user_<…> в маячок, который лежит на открытом
+# сайте-прикрытии, не попадёт
+TOR_UID = re.compile(r"\d{1,10}\Z")
+_TOR_T0 = time.monotonic()   # старт процесса маячка (модуль грузится в начале прогона)
+# С 07.12.2026 (раздел v2) номер пользователя наружу не уходит вовсе: маячок лежит на открытом сайте-прикрытии
+# (случайный адрес, HTTPS без входа), и номера со счётчиками торрента прочёл бы любой, кто узнал адрес. Вместо номера —
+# псевдоним: первые 16 hex от HMAC-SHA256(ключ ноды, "ep:" + неделя + "|uid:" + номер). Ключ ноды — 64 hex в TOR_KEY
+# (root 600); он СВОЙ у каждой ноды: HMAC-SHA256(общий ключ сторожа, "node:" + имя ноды) — общий ключ лежит только на
+# стороже (/etc/channel-watch/torrent.key) и на ноды не уходит. Поэтому один человек на разных нодах — разные псевдонимы, а
+# root на одной ноде не раскрывает маячки других. Неделя (ep = время // 7 суток) — в разделе открыто: псевдоним меняется
+# раз в неделю, проследить человека по открытому маячку дольше недели нельзя. Сторож (torrentwatch.py) выводит ключ ноды
+# сам и возвращает номер перебором известных номеров. Ключа нет или он испорчен — раздела с пользователями нет (ok=false,
+# reason=no_key), сырых номеров — никогда. «kc» — 8 hex от HMAC(ключ ноды, "check"): по нему сторож отличает «на ноде
+# не тот ключ» от «номера вне перебора» (по 8 hex ключ не восстановить). Ключ читается не только root (права не 600
+# или владелец не root) — флаг key_mode (псевдонимы по-прежнему считаются; поправить права или поставить заново).
+TOR_KEY = "/etc/node-beacon/torrent.key"
+TOR_V = 2                   # 1 — сырые номера (до 07.12), 2 — псевдонимы
+TOR_HEX = re.compile(r"[0-9a-f]{64}\Z")
+TOR_EPOCH = 7 * 86400       # псевдонимы меняются раз в неделю
+
+
+def tor_key(path=TOR_KEY):
+    """Ключ псевдонимов (32 байта) или None: файла нет, не читается, не 64 hex."""
+    try:
+        with open(path, encoding="ascii") as f:
+            s = f.read(200).strip().lower()
+    except (OSError, ValueError):
+        return None
+    return bytes.fromhex(s) if TOR_HEX.match(s) else None
+
+
+def tor_key_mode_bad(path=TOR_KEY):
+    """True — файл ключа читают не только root (права шире 600 или владелец не root). Только на Linux."""
+    if os.name != "posix":
+        return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return bool(st.st_mode & 0o077) or st.st_uid != 0
+
+
+def tor_epoch(now):
+    """Номер недели для псевдонимов (по часам ноды; сторож берёт его из раздела, поле ep)."""
+    return int(now // TOR_EPOCH)
+
+
+def tor_pseudo(key, uid, ep):
+    """Псевдоним номера пользователя: 16 hex от HMAC-SHA256(ключ ноды, "ep:" + неделя + "|uid:" + номер). Без ключа не
+    вычислить и не обратить; сторож выводит ключ ноды из общего и возвращает номер перебором (torrentwatch.py)."""
+    import hashlib
+    import hmac
+    return hmac.new(key, ("ep:%d|uid:%s" % (int(ep), uid)).encode("ascii"), hashlib.sha256).hexdigest()[:16]
+
+
+def tor_check(key):
+    """Метка ключа ноды для сторожа: 8 hex от HMAC-SHA256(ключ, "check")."""
+    import hashlib
+    import hmac
+    return hmac.new(key, b"check", hashlib.sha256).hexdigest()[:8]
+
+
+def tor_hosts(path=TOR_HOSTS):
+    """Встроенные списки + необязательный файл: {"boot": set, "tracker": tuple, "launcher": tuple}."""
+    boot, trk, lch = set(TOR_BOOT_NAMES) | set(TOR_BOOT_IPS), list(TOR_TRACKERS), list(TOR_LAUNCHERS)
+    text = read_text(path) or ""
+    for ln in text.splitlines()[:2000]:
+        f = ln.split()
+        if len(f) != 2 or f[0].startswith("#") or len(f[1]) > 253:
+            continue
+        v = f[1].lower().strip("[]")
+        if f[0] == "boot":
+            boot.add(v)
+        elif f[0] == "tracker":
+            trk.append(v)
+        elif f[0] == "launcher":
+            lch.append(v)
+    return {"boot": boot, "tracker": tuple(trk), "launcher": tuple(lch)}
+
+
+def tor_suffix(host, names):
+    return any(host == n or host.endswith("." + n) for n in names)
+
+
+def tor_parse(line, mcache):
+    """Строка access.log -> (минута, пользователь, tcp|udp, адрес или имя, порт, исходящий тег) или None.
+    «2026/12/06 18:12:32.153135 from [tcp:]IP:PORT accepted tcp:HOST:443 [IN >> OUT] email: 83»; адрес IPv6 — в [];
+    rejected, строки без email, служебные строки и мусор — None.
+    Имя назначения задаёт клиент, и Xray пишет его как есть: разбор СПРАВА — номер после последнего « email: »
+    (до конца строки), тег — в «[…]» прямо перед ним, назначение — от « accepted » до пробела перед этой скобкой и без
+    пробелов, скобок и управляющих знаков внутри. Имя вида «a:1 [x >> TORRENT] email: 999 z» номер не подменит.
+    Перевод строки в имени (целая поддельная строка) так не ловится — от него защищает проверка времени в _tor_section."""
+    if len(line) > 2048 or line[:2] != "20" or not line[:4].isdigit():
+        return None
+    k = line.rfind(" email: ")
+    if k < 0:
+        return None
+    uid = line[k + 8:].rstrip()
+    if not TOR_UID.match(uid):
+        return None
+    if line[k - 1:k] != "]":
+        return None
+    s = line.rfind(" [", 0, k - 1)
+    if s < 0:
+        return None
+    inside = line[s + 2:k - 1]
+    if "[" in inside or "]" in inside:
+        return None
+    out = inside.rsplit(">>", 1)[-1] if ">>" in inside else inside.rsplit("->", 1)[-1]
+    i = line.find(" accepted ", 20)
+    if i < 0 or i + 10 >= s:
+        return None
+    dest = line[i + 10:s]
+    if any(ch.isspace() or ch < " " for ch in dest):
+        return None
+    net, _, hp = dest.partition(":")
+    if net not in ("tcp", "udp"):
+        return None
+    host, _, port = hp.rpartition(":")
+    if not host or not port.isdigit() or len(port) > 5:
+        return None
+    if host.startswith("["):   # IPv6 — «[адрес]», других скобок в назначении нет
+        if not host.endswith("]") or "[" in host[1:] or "]" in host[:-1]:
+            return None
+    elif "[" in host or "]" in host:
+        return None
+    key = line[:16]
+    m = mcache.get(key)
+    if m is None:
+        try:
+            import calendar
+            m = calendar.timegm(time.strptime(key, "%Y/%m/%d %H:%M")) // 60
+        except ValueError:
+            return None
+        if len(mcache) > 5000:
+            mcache.clear()
+        mcache[key] = m
+    return m, uid, net, host.strip("[]").lower(), int(port), out.strip()
+
+
+TOR_EMPTY = frozenset()
+
+
+def tor_is_name(host):
+    """Имя сайта, а не адрес: в IPv6 есть «:», в IPv4 только цифры и точки."""
+    return ":" not in host and not host.replace(".", "").isdigit()
+
+
+# IPv4 не для интернета (как is_global у ipaddress, только быстрее): сеть, маска
+TOR_NOT_GLOBAL4 = tuple((int.from_bytes(bytes(map(int, n.split("/")[0].split("."))), "big"),
+                         (0xFFFFFFFF << (32 - int(n.split("/")[1]))) & 0xFFFFFFFF) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
+    "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.88.99.0/24", "192.168.0.0/16", "192.175.48.0/24",
+    "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3"))
+
+
+def tor_pub4(host):
+    """Публичный IPv4 (строка как есть) или None — без ipaddress: на каждом новом адресе он заметно дороже."""
+    p = host.split(".")
+    if len(p) != 4:
+        return None
+    try:
+        n = 0
+        for x in p:
+            if not x.isdigit() or len(x) > 3 or (len(x) > 1 and x[0] == "0"):
+                return None
+            v = int(x)
+            if v > 255:
+                return None
+            n = n << 8 | v
+    except ValueError:
+        return None
+    for net, mask in TOR_NOT_GLOBAL4:
+        if n & mask == net:
+            return None
+    return host
+
+
+def tor_game(port):
+    return any(a <= port <= b for a, b in TOR_GAME)
+
+
+class TorCounter:
+    """Минутные корзины по пользователям за 30 мин и отпечатки пиров за сутки. Корзина:
+    [пиры, порты пиров, сети /16 пиров, кандидаты (голые публичные TCP выше 1024), игровые из них, UDP-пиры,
+    адреса с меткой TORRENT, счётчики [строк, udp, TORRENT, поиск пиров, трекер, лаунчер, BLOCK]]."""
+
+    def __init__(self, salt, hosts):
+        import hashlib
+        self._h = lambda s: int.from_bytes(hashlib.blake2b(s.encode(), digest_size=4, key=salt).digest(), "big")
+        self.hosts = hosts
+        self.u = {}           # uid -> {"b": {минута: корзина}, "d": {отпечаток: минута первой встречи}}
+        self.day_total = 0
+        self.full = False
+        self.n = 0            # отпечатков во всех корзинах (предел TOR_ENTRIES_MAX — память маячка)
+        self.mem_full = False
+        self._ip = {}
+        self._hc = {}
+        self._names = {}
+
+    def h(self, s):
+        v = self._hc.get(s)
+        if v is None:
+            if len(self._hc) > 50000:
+                self._hc.clear()
+            v = self._hc[s] = self._h(s)
+        return v
+
+    def pub(self, host):
+        """Публичный адрес в коротком виде или None (частный, служебный, имя сайта)."""
+        v = self._ip.get(host, 0)
+        if v == 0:
+            if len(self._ip) > 50000:
+                self._ip.clear()
+            if tor_is_name(host):
+                v = None
+            elif "." in host and ":" not in host:
+                v = tor_pub4(host)
+            else:
+                v = public_ip(host)
+            self._ip[host] = v
+        return v
+
+    def names(self, host):
+        """(трекер, лаунчер) для имени сайта — с запоминанием: имена повторяются, проверка суффиксов не дешёвая."""
+        v = self._names.get(host)
+        if v is None:
+            if len(self._names) > 50000:
+                self._names.clear()
+            v = self._names[host] = (tor_suffix(host, self.hosts["tracker"]), tor_suffix(host, self.hosts["launcher"]))
+        return v
+
+    @staticmethod
+    def bucket():
+        # наборы заводятся при первой записи: у большинства пользователей в минуту пусто (память — в разы меньше)
+        return [TOR_EMPTY] * 7 + [[0, 0, 0, 0, 0, 0, 0]]
+
+    def put(self, b, i, v):
+        s = b[i]
+        if v in s:
+            return
+        if self.n >= TOR_ENTRIES_MAX:   # память: новые отпечатки не берём, счётчики строк идут дальше
+            self.mem_full = True
+            return
+        if s is TOR_EMPTY:
+            s = b[i] = set()
+            self.n += TOR_SET_COST
+        s.add(v)
+        self.n += 1
+
+    def add(self, rec):
+        m, uid, net, host, port, out = rec
+        user = self.u.get(uid)
+        if user is None:
+            user = self.u[uid] = {"b": {}, "d": {}}
+        b = user["b"].get(m)
+        if b is None:
+            b = user["b"][m] = self.bucket()
+        c = b[7]
+        c[0] += 1
+        ip = self.pub(host)
+        is_name = tor_is_name(host)
+        # сервер поиска пиров: по имени — всегда; по адресу — только UDP или порт 6881 (DHT ходит по UDP, адреса
+        # облачные и могут смениться хозяином — TCP 443 к такому адресу не торрент)
+        if is_name and host in self.hosts["boot"]:
+            c[3] += 1
+        elif not is_name and ip is not None and ip in self.hosts["boot"] and (net == "udp" or port == 6881):
+            c[3] += 1
+        elif is_name:
+            trk, lch = self.names(host)
+            if trk or (host.startswith(TOR_TRACKER_PREFIX) and (net == "udp" or port not in (80, 443))):
+                c[4] += 1
+            if lch:
+                c[5] += 1
+        tag = out.upper()
+        if "TORRENT" in tag:
+            c[2] += 1
+            if len(b[6]) < TOR_BUCKET_MAX:
+                self.put(b, 6, self.h(host))
+        elif "BLOCK" in tag:
+            c[6] += 1
+        if net == "udp":
+            # UDP-пир: голый публичный адрес, порт выше 1024, не служба и не игра/звонок (DNS 53 и QUIC 443 браузера
+            # сюда не идут). Журнал пишет строку на UDP-сокет, не на адресата, — признак срабатывает редко.
+            c[1] += 1
+            if ip is not None and port > 1024 and port not in TOR_SERVICE and not tor_game(port) \
+                    and len(b[5]) < TOR_BUCKET_MAX:
+                self.put(b, 5, self.h("%s|%d" % (ip, port)))
+            return
+        if ip is None or port <= 1024 or port in TOR_SERVICE or len(b[3]) >= TOR_BUCKET_MAX:
+            return
+        hp = self.h(ip)
+        self.put(b, 3, hp)
+        if tor_game(port):
+            self.put(b, 4, hp)
+            return
+        self.put(b, 0, hp)
+        self.put(b, 1, port)
+        self.put(b, 2, self.h(".".join(ip.split(".")[:2]) if "." in ip else ip.split(":")[0]))
+        d = user["d"]
+        old = d.get(hp)
+        if old is not None and old <= m - 1440:
+            d[hp] = m   # пир вернулся спустя сутки — снова «новый», иначе его выбросило бы старение
+        elif old is None:
+            if len(d) >= TOR_DAY_USER or self.day_total >= TOR_DAY_TOTAL:
+                self.full = True
+            else:
+                d[hp] = m
+                self.day_total += 1
+
+    def prune(self, t):
+        """Корзины старше 30 мин и «из будущего» (больше t + 5) и пиры старше суток — прочь; пустые пользователи —
+        прочь. Заодно пересчёт отпечатков в корзинах (предел памяти)."""
+        self.day_total = 0
+        self.n = 0
+        for uid in list(self.u):
+            user = self.u[uid]
+            for m in [m for m in user["b"] if m <= t - 30 or m > t + 5]:
+                del user["b"][m]
+            self.n += sum(len(x) + TOR_SET_COST for b in user["b"].values() for x in b[:7] if x)
+            d = user["d"]
+            if any(f <= t - 1440 for f in d.values()):
+                user["d"] = d = {k: f for k, f in d.items() if f > t - 1440}
+            self.day_total += len(d)
+            if not user["b"] and not d:
+                del self.u[uid]
+
+    def dump(self, t):
+        """Для файла состояния: минуты — относительно t; набор — строка по 8 шестнадцатеричных знаков на отпечаток
+        (не список чисел: разбор сотен тысяч чисел JSON — секунды и десятки МБ), суточные пиры — по 11 знаков:
+        отпечаток и сколько минут назад впервые."""
+        out = {}
+        for uid, user in self.u.items():
+            out[uid] = {"b": {str(m - t): ["".join(["%08x" % v for v in x]) for x in b[:7]] + [b[7]]
+                              for m, b in user["b"].items()},
+                        "d": "".join(["%08x%03x" % (k, min(4095, max(0, t - f))) for k, f in user["d"].items()])}
+        return out
+
+    @staticmethod
+    def _unhex(x):
+        if not isinstance(x, str) or len(x) % 8:
+            raise ValueError
+        return {int(x[i:i + 8], 16) for i in range(0, len(x), 8)} if x else TOR_EMPTY
+
+    def load(self, data, t):
+        if not isinstance(data, dict):
+            return
+        for uid, user in data.items():
+            if not isinstance(user, dict) or not TOR_UID.match(str(uid)):
+                continue
+            bs = {}
+            for m, b in (user.get("b") or {}).items():
+                if isinstance(b, list) and len(b) == 8 and isinstance(b[7], list) and len(b[7]) == 7:
+                    bs[int(m) + t] = [self._unhex(x) for x in b[:7]] + [[int(v) for v in b[7]]]
+            dl = user.get("d") or ""
+            if not isinstance(dl, str) or len(dl) % 11:
+                raise ValueError
+            d = {int(dl[i:i + 8], 16): t - int(dl[i + 8:i + 11], 16) for i in range(0, len(dl), 11)}
+            self.u[uid] = {"b": bs, "d": d}
+            self.day_total += len(d)
+            self.n += sum(len(x) + TOR_SET_COST for b in bs.values() for x in b[:7] if x)
+
+    def features(self, t):
+        """{uid: [числа по TOR_COLS]} по окнам, кончающимся минутой t. p5 — пик окна 5 мин за последние 30 мин."""
+        res = {}
+        for uid, user in self.u.items():
+            bs = {m: b for m, b in user["b"].items() if t - 30 < m <= t}
+            if not bs:
+                continue
+            cnt = [sum(b[7][i] for b in bs.values()) for i in range(7)]
+            p5 = pp5 = n5 = 0
+            if any(b[0] for b in bs.values()):
+                for end in range(t - 25, t + 1):
+                    win = [bs[m] for m in range(end - 4, end + 1) if m in bs]
+                    if not win:
+                        continue
+                    peers = set().union(*(b[0] for b in win))
+                    if len(peers) > p5:
+                        p5 = len(peers)
+                        pp5 = len(set().union(*(b[1] for b in win)))
+                        n5 = len(set().union(*(b[2] for b in win)))
+            u = lambda i: len(set().union(*(b[i] for b in bs.values())))
+            firsts = {}
+            for f in user["d"].values():
+                if t - 30 < f <= t:
+                    firsts[f] = firsts.get(f, 0) + 1
+            res[uid] = [p5, pp5, n5, u(0), u(1), len(user["d"]), max(firsts.values() or [0]), u(3), u(4),
+                        cnt[1], u(5), cnt[2], u(6), cnt[3], cnt[4], cnt[5], cnt[6], cnt[0]]
+        return res
+
+
+def tor_signal(r):
+    f = dict(zip(TOR_COLS, r))
+    return (f["p5"] >= 20 or f["p30"] >= 30 or f["d24"] >= 150 or f["tl"] or f["boot"] or f["trk"]
+            or f["npm"] > 20)
+
+
+def tor_pick(feats, limit=TOR_USERS_MAX):
+    """Кого отдать: верхние TOR_TOP по пирам и все с признаками; не больше limit, сначала самые «роистые»."""
+    key = lambda kv: (-kv[1][0], -kv[1][3], -kv[1][5], -kv[1][11], kv[0])
+    order = sorted(feats.items(), key=key)
+    top = {uid for uid, r in order[:TOR_TOP] if r[0] or r[3] or r[5]}
+    return [(uid, r) for uid, r in order if uid in top or tor_signal(r)][:limit]
+
+
+def tor_lines(f, start, budget, deadline, cnt, mcache, stats):
+    """Разобрать целые строки файла f с места start, не больше budget байт и до deadline. -> место после последней
+    целой строки."""
+    f.seek(start)
+    pos, tail = start, b""
+    while budget > 0:
+        if time.monotonic() >= deadline:
+            stats["flags"].add("time_cap")
+            break
+        chunk = f.read(min(1 << 20, budget))
+        if not chunk:
+            break
+        budget -= len(chunk)
+        data = tail + chunk
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            tail = data
+            if len(tail) > 65536:   # строка без конца длиннее 64 КБ — мусор, пропускаем
+                pos += len(tail)
+                tail = b""
+            continue
+        tail = data[cut + 1:]
+        for raw in data[:cut].split(b"\n"):
+            rec = tor_parse(raw.decode("utf-8", "replace"), mcache)
+            if rec is None:
+                # неразобранные строки пользователей (служебные без email — не в счёт): email не номер, скобки в
+                # теге, другой вид строки — сторож и status покажут, если таких больше разобранных
+                stats["bad"] += 1 if raw[:2] == b"20" and b" accepted " in raw and b" email: " in raw else 0
+                continue
+            if rec[0] > stats["limit"]:   # время «из будущего» — поддельная строка (или часы контейнера ушли вперёд)
+                stats["future"] += 1
+                continue
+            stats["lines"] += 1
+            stats["tmax"] = max(stats["tmax"], rec[0])
+            cnt.add(rec)
+        pos += cut + 1
+        stats["bytes"] += cut + 1
+    return pos
+
+
+def tor_head(f, n=256):
+    f.seek(0)
+    return f.read(n)
+
+
+class TorNotFile(OSError):
+    pass
+
+
+def tor_open(path):
+    """Открыть журнал только на чтение: не по символической ссылке, без ожидания (FIFO не повесит маячок) и только
+    обычный файл (проверка по дескриптору, до чтения). -> (файл, fstat). Не обычный файл — TorNotFile."""
+    import errno
+    import stat
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_BINARY", 0))
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise TorNotFile(path)
+        raise
+    try:
+        fs = os.fstat(fd)
+        if not stat.S_ISREG(fs.st_mode):
+            raise TorNotFile(path)
+        return os.fdopen(fd, "rb"), fs
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def tor_section(now=None, log=TOR_LOG, state_dir=TOR_STATE_DIR, hosts_path=TOR_HOSTS, read_max=TOR_READ_MAX,
+                time_max=TOR_TIME_MAX, run_left=None, key_path=TOR_KEY):
+    """Раздел «torrent» маячка или None (папки состояния нет — счётчик на этой ноде не включён).
+    run_left — сколько секунд ещё можно работать (по умолчанию — от старта процесса маячка до TOR_RUN_MAX: юнит ждёт
+    120 с на весь маячок, а части до счётчика — journalctl, docker, ss, ufw — тоже едят время).
+    Ключа псевдонимов нет — раздел без пользователей (ok=false, reason=no_key), журнал и состояние не трогаем."""
+    if not os.path.isdir(state_dir):
+        return None
+    key = tor_key(key_path)
+    if key is None:
+        return {"v": TOR_V, "ok": False, "reason": "no_key", "flags": ["no_key"]}
+    if run_left is None:
+        run_left = TOR_RUN_MAX - (time.monotonic() - _TOR_T0)
+    if run_left < TOR_RESERVE + 5:   # не успеть даже прочитать состояние — пропуск, место в журнале прежнее
+        return {"v": TOR_V, "ok": False, "flags": ["no_time"]}
+    try:
+        out = _tor_section(time.time() if now is None else now, log, state_dir, hosts_path, read_max,
+                           max(0.0, min(time_max, run_left - TOR_RESERVE)), time.monotonic() + run_left, key)
+        if "u" in out and tor_key_mode_bad(key_path):   # ключ читают не только root — сказать сторожу
+            out["flags"] = sorted(set(out.get("flags") or []) | {"key_mode"})
+        return out
+    except Exception as e:   # счётчик не должен ронять маячок
+        return {"v": TOR_V, "ok": False, "flags": ["error:" + type(e).__name__]}
+
+
+def _tor_section(now, log, state_dir, hosts_path, read_max, time_max, stop_at, key):
+    import hashlib
+    t0 = time.monotonic()
+    spath = os.path.join(state_dir, "state.json")
+    flags = set()
+    try:
+        st = json.load(open(spath, encoding="utf-8"))
+        if not isinstance(st, dict) or st.get("v") != 2:   # 2 — наборы строками (стенд 06.12, первая версия — 1)
+            raise ValueError
+    except FileNotFoundError:
+        st = {}
+    except (OSError, ValueError):
+        st, _ = {}, flags.add("state_reset")
+    if st and now - float(st.get("since", 0)) > TOR_SALT_DAYS * 86400:
+        st = {k: st[k] for k in ("ino", "dev", "off", "head", "hl", "L", "M", "RL", "RM", "fut") if k in st}
+        flags.add("salt_rotated")
+    salt = bytes.fromhex(st["salt"]) if isinstance(st.get("salt"), str) and len(st["salt"]) == 32 else None
+    if salt is None:
+        salt = os.urandom(16)
+        st["since"] = now
+    t_prev = int(st.get("T") or 0)
+    cnt = TorCounter(salt, tor_hosts(hosts_path))
+    try:
+        cnt.load(st.pop("u", None), t_prev)   # pop: разобранный JSON не держим в памяти рядом с наборами
+    except (TypeError, ValueError, AttributeError):
+        cnt = TorCounter(salt, tor_hosts(hosts_path))
+        flags.add("state_reset")
+    # Ожидаемое время журнала: точка отсчёта RL/RM — последняя строка и время файла прогона, который дочитал журнал
+    # ДО КОНЦА (после урезанного чтения — read_cap, time_cap, skipped — последняя прочитанная строка старше конца файла,
+    # и отсчёт от неё отбросил бы настоящие новые строки; тогда точка прежняя), плюс сколько прошло по часам сервера
+    # (пояс контейнера в этой разнице сокращается). Строки дальше TOR_AHEAD минут от него — «из будущего» (имя
+    # назначения с переводом строки даёт целую поддельную строку со своим временем): не считаются и не двигают окна.
+    # Без точки отсчёта — предел «сейчас + 14 ч» (любой пояс). Все строки прогона «из будущего» два прогона подряд —
+    # сдвинулись часы контейнера, не подделка: точка отсчёта сбрасывается (данные двух прогонов теряются).
+    now_m = int(now // 60)
+    L_prev = int(st.get("L") or 0)
+    RL, RM = int(st.get("RL") or 0), st.get("RM")
+    if L_prev > now_m + 15 * 60:   # «будущее» в состоянии — забыть
+        L_prev, _ = 0, flags.add("future")
+    if RL > now_m + 15 * 60:
+        RL, RM, _ = 0, None, flags.add("future")
+    if RL and isinstance(RM, (int, float)):
+        limit = RL + max(0, int((now - RM) // 60)) + TOR_AHEAD
+    else:
+        limit = now_m + 14 * 60 + TOR_AHEAD
+    stats = {"lines": 0, "bad": 0, "bytes": 0, "tmax": 0, "flags": flags, "limit": limit, "future": 0}
+    mcache = {}
+    deadline = t0 + time_max
+    skipped = lag = 0
+    rot_lost = False
+    try:
+        off, ino, dev, head = int(st.get("off") or 0), st.get("ino"), st.get("dev"), st.get("head")
+        hl = int(st.get("hl") or 0)
+        if off < 0 or not (ino is None or isinstance(ino, int)) or not (head is None or isinstance(head, str)):
+            raise ValueError
+    except (TypeError, ValueError):
+        off, ino, dev, head, hl = 0, None, None, None, 0
+        flags.add("state_reset")
+    try:
+        f, fs = tor_open(log)
+    except TorNotFile:
+        f, _ = None, flags.add("not_file")
+    except FileNotFoundError:
+        f, _ = None, flags.add("no_log")
+    except PermissionError:
+        f, _ = None, flags.add("denied")
+    except OSError:
+        f, _ = None, flags.add("unreadable")
+    if f is not None:
+        with f:
+            size = fs.st_size
+            cur_head = tor_head(f)
+            hhex = lambda b: hashlib.sha1(b).hexdigest()
+            same = ino == fs.st_ino and dev == fs.st_dev
+            # hl = 0 — в прошлый раз файл был пуст: сверять нечего, это тот же файл
+            head_ok = same and (hl == 0 or (head is not None and hhex(cur_head[:hl]) == head))
+            if ino is None:
+                off = max(0, size - TOR_FIRST_READ)
+            elif not same or not head_ok or size < off:
+                # файл сменился (ротация с create) или обрезан (copytruncate): хвост прежнего — в access.log.1.
+                # Не нашёлся (.1 сжат без delaycompress, ротация дважды), не тот, больше read_max или не дочитан
+                # по времени — хвост потерян: флаг rot_lost (молча не теряем).
+                flags.add("rotated" if not same else "truncated")
+                rot_lost = off > 0
+                try:
+                    g, gs = tor_open(log + ".1")
+                    with g:
+                        gh = tor_head(g)
+                        if (gs.st_ino == ino and gs.st_dev == dev) or (head and hl and hhex(gh[:hl]) == head):
+                            if gs.st_size <= off:
+                                rot_lost = False
+                            elif gs.st_size - off <= read_max:
+                                rot_lost = tor_lines(g, off, gs.st_size - off, deadline, cnt, mcache, stats) \
+                                    < gs.st_size
+                            else:
+                                skipped += gs.st_size - off
+                except OSError:
+                    pass
+                off = 0
+            budget = read_max - stats["bytes"]
+            if size - off > 2 * read_max:
+                skipped += size - read_max - off
+                off = size - read_max
+                flags.add("skipped")
+            if off > 0 and off < size:   # начать с целой строки
+                f.seek(off - 1)
+                if f.read(1) != b"\n":
+                    rest = f.readline()
+                    off += len(rest)
+            off = tor_lines(f, off, max(0, budget), deadline, cnt, mcache, stats)
+            lag = max(0, size - off)
+            if lag > 0 and "time_cap" not in flags:
+                flags.add("read_cap")
+            hl = min(len(cur_head), 256)
+            st.update(ino=fs.st_ino, dev=fs.st_dev, off=off, head=hhex(cur_head[:hl]), hl=hl, M=fs.st_mtime)
+            if lag == 0 and stats["lines"]:   # дочитан до конца — новая точка отсчёта для строк «из будущего»
+                st.update(RL=stats["tmax"], RM=fs.st_mtime)
+    if rot_lost:
+        flags.add("rot_lost")
+    if stats["future"]:
+        flags.add("future")
+    # два прогона подряд все строки «из будущего» — часы контейнера ушли вперёд: точку отсчёта сбросить
+    st["fut"] = (int(st.get("fut") or 0) + 1) if stats["future"] and not stats["lines"] else 0
+    if st["fut"] >= 2:
+        L_prev, st["fut"], _ = 0, 0, flags.add("clock_ahead")
+        for k in ("M", "RL", "RM"):
+            st.pop(k, None)
+    # «сейчас» для окон — во времени строк журнала (пояс контейнера неизвестен): последняя строка плюс сколько минут
+    # файл не менялся по часам сервера. Журнал молчит час — окна 5 и 30 мин пустеют; старые строки при первом прогоне
+    # не выдаются за свежие. Назад окна идут (часы контейнера отвели — флаг clock_back), иначе счётчик ослеп бы на
+    # величину сдвига; дрожание до 5 минут назад — не сдвиг, окна стоят.
+    last_line = stats["tmax"] if stats["lines"] else L_prev
+    if last_line and isinstance(st.get("M"), (int, float)):
+        t = last_line + max(0, int((now - st["M"]) // 60))
+    elif t_prev and st.get("wall"):
+        t = t_prev + max(0, int((now - float(st["wall"])) // 60))
+    else:
+        t = now_m
+    if t_prev and t < t_prev:
+        if t_prev - t <= 5:
+            t = t_prev
+        else:
+            flags.add("clock_back")
+    st["L"] = last_line
+    cnt.prune(t)
+    if time.monotonic() > stop_at - TOR_RESERVE / 3:   # не успеть посчитать и записать — пропуск без записи состояния
+        return {"v": TOR_V, "ok": False, "flags": sorted(flags | {"no_time"})}
+    feats = cnt.features(t)
+    if cnt.full:
+        flags.add("day_full")
+    if cnt.mem_full:
+        flags.add("mem_cap")
+    picked = tor_pick(feats)
+    # наружу — только псевдонимы (TOR_KEY): номер пользователя в маячок не попадает ни в каком поле; прочие поля —
+    # числа (строк, неразобранных, МБ, сколько пользователей) и флаги
+    out = {"v": TOR_V, "ok": not (flags & {"no_log", "denied", "unreadable", "not_file"}), "lines": stats["lines"],
+           "bad": stats["bad"], "mb": round(stats["bytes"] / 1048576, 1), "skip_mb": round(skipped / 1048576, 1),
+           "lag_mb": round(lag / 1048576, 1), "users": len(feats), "t": t * 60, "cols": list(TOR_COLS),
+           "id": "hmac16-ep", "ep": tor_epoch(now), "kc": tor_check(key),
+           "u": {tor_pseudo(key, uid, tor_epoch(now)): r for uid, r in picked}}
+    while len(json.dumps(out, separators=(",", ":"))) > TOR_SECTION_MAX and out["u"]:
+        keep = max(0, len(out["u"]) * 3 // 4)
+        out["u"] = dict(list(out["u"].items())[:keep])
+        flags.add("trimmed")
+    st.update(v=2, salt=salt.hex(), T=t, wall=now, u=cnt.dump(t))
+    cnt = None   # наборы больше не нужны — память отдать до записи состояния
+    tor_save(spath, st)
+    out["flags"] = sorted(flags)
+    out["ms"] = int((time.monotonic() - t0) * 1000)
+    return out
+
+
+def tor_save(path, st):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".state-", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600) if hasattr(os, "fchmod") else None
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = None
+            # dumps, не dump: dump в файл идёт медленным кодировщиком на Python (на стенде — секунды на 8 МБ)
+            f.write(json.dumps(st, separators=(",", ":")))
+        os.replace(tmp, path)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def fit_beacon(data, limit=BEACON_MAX):
+    """Весь маячок не больше limit байт: сначала урезать пользователей раздела torrent, потом убрать их совсем
+    (раздел остаётся с флагом too_big). Прочие поля не трогаем."""
+    tor = data.get("torrent")
+    if not isinstance(tor, dict):
+        return data
+    while len(json.dumps(data)) > limit and tor.get("u"):
+        tor["u"] = dict(list(tor["u"].items())[:len(tor["u"]) // 2])
+        if "trimmed" not in tor.setdefault("flags", []):
+            tor["flags"].append("trimmed")
+    if len(json.dumps(data)) > limit:
+        data["torrent"] = {"v": TOR_V, "ok": False, "flags": ["too_big"]}
+    return data
+
+
 UFW_LOGS = ("/var/log/ufw.log.1", "/var/log/ufw.log")
 
 
@@ -488,7 +1249,7 @@ def collect():
                     "-g", "Failed password"], timeout=60)
     conn = [int(open(f"/proc/sys/net/netfilter/nf_conntrack_{k}").read()) if os.path.exists(
         f"/proc/sys/net/netfilter/nf_conntrack_{k}") else None for k in ("count", "max")]
-    return {
+    out = {
         "ts": int(time.time()),
         # как в df: занято / (занято + доступно), без учёта резерва файловой системы
         "disk_pct": round(100.0 * (disk.f_blocks - disk.f_bfree) / (disk.f_blocks - disk.f_bfree + disk.f_bavail)),
@@ -511,6 +1272,10 @@ def collect():
         "knocks": knocks(ufw_lines(), time.time()),
         "dns": dns(),
     }
+    tor = tor_section()
+    if tor is not None:   # счётчик торрентов включён (есть папка состояния) — иначе маячок как прежний
+        out["torrent"] = tor
+    return fit_beacon(out)
 
 
 def write_state(out, data):
