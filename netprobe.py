@@ -211,6 +211,8 @@ def pull(sock, hostname, need=NEED, deadline=12):
                 sock.settimeout(min(STALL, left))
                 chunk = r.read1(min(PULL_CHUNK, need - got))
                 if not chunk:
+                    # Python 3.10 может оставить HTTPResponse открытым после read1 до конца тела.
+                    r.close()  # освободить ответ, сохранив соединение для следующего запроса
                     break  # ответ кончился — следующий запрос по тому же соединению
                 got += len(chunk)
                 t_last = time.time()
