@@ -180,6 +180,9 @@ layered checks comes from [rkn-block-checker](https://github.com/MayersScott/rkn
 
 - Panel, user portal and your other sites — directly from Russia; the subscription page — by **actually downloading**
   the subscription.
+- Site alerts can include the latest panel response and separate Docker health results for the portal frontend and API.
+  [Configure site diagnostics](GUIDE.md#диагностика-сайтов) to use the local metrics snapshot. Missing or stale data
+  never suppresses the HTTP alert. A second location checks only the subscription site root on connection failure.
 - Certificate and domain registration expiry: warns in advance and tells you when it has been renewed.
 - Subscription changes: which tiles appeared, disappeared or changed.
 

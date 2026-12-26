@@ -156,11 +156,9 @@ SUB_NAME = "подписка"
 SUB_UA = "Happ/4.6.0/Linux/channel-watch"  # как у build_channels.py: такому клиенту панель отдаёт XRAY_JSON
 SITE_ORDER = tuple(n for n, _ in SITES[:1]) + (SUB_NAME,) + tuple(n for n, _ in SITES[1:])  # порядок в отчёте
 SITE_IMPACT = {
-    "панель": "VPN у подключённых работает (ноды держат последние настройки), но подписки не обновляются, "
-              "а бот и кабинет не могут выдавать и продлевать доступ.",
-    SUB_NAME: "приложения не могут обновить список серверов, новые пользователи не могут добавить подписку. "
-              "Уже настроенный VPN работает.",
-    "кабинет": "кабинет не открывается; через этот же адрес бот получает уведомления об оплате.",
+    "панель": "Выдача и продление доступа могут быть недоступны.",
+    SUB_NAME: "Возможны проблемы с добавлением или обновлением подписки.",
+    "кабинет": "Возможны проблемы с открытием кабинета или входом.",
 }
 SITE_IMPACT.update({x["name"]: x["impact"] for x in SITE_CFG.get("sites", ()) if x.get("impact")})
 # имена ваших сайтов (сертификаты, подмена DNS) и домены (срок регистрации, реестр)
@@ -383,41 +381,147 @@ def site_cross(name, via):
     return compact(via["name"]), curl(via["port"], url, 8, "%{http_code}", ua=UA, limit=SVC_MAX_BYTES)[0] or "000"
 
 
-def site_detail(code):
-    return {"000": "нет соединения", BAD_FORMAT: "ответ пришёл, но это не подписка"}.get(code, f"отвечает кодом {code}")
+# Read the public collector's existing local snapshot. No URLs or paths from site.json.
+SITE_METRICS = "/var/lib/channel-watch/ddos_state.json"
+SITE_METRICS_MAX_AGE = 120
+SITE_COMPONENTS = (("app", "Приложение"), ("frontend", "Страница кабинета"), ("api", "API кабинета"))
 
 
-def site_reason(name, code, cross):
+def site_sample(host, now):
+    """Only use a recent, unambiguous reading from the selected host."""
+    if not isinstance(host, str) or not host.strip():
+        return {}
+    with open(SITE_METRICS, "rb") as stream:
+        raw = stream.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024:
+        return {}
+    entry = json.loads(raw)["hosts"][host]
+    if "offline" in (entry.get("verdict"), entry.get("cand")):
+        return {}
+    sample = entry["last_m"]
+    ts = sample["ts"]
+    if type(ts) is not int or ts != entry["last_ts"] or not 0 <= now - ts <= SITE_METRICS_MAX_AGE:
+        return {}
+    return sample
+
+
+def site_app_state(rows, key):
+    """Render only known states. Container names and raw payloads stay local."""
+    matches = [r for r in rows if isinstance(r, dict) and r.get("n") == key]
+    if len(matches) != 1:
+        return "нет данных"
+    row = matches[0]
+    state = row.get("s")
+    if state == "running":
+        return {"healthy": "проверка пройдена", "unhealthy": "проверка не пройдена",
+                "starting": "проверка ещё идёт", "": "запущено, нет проверки Docker"}.get(row.get("h"), "нет данных")
+    return {"exited": "остановка", "dead": "аварийная остановка", "paused": "пауза",
+            "restarting": "перезапуск", "created": "ожидание запуска"}.get(state, "нет данных")
+
+
+def site_result(code):
     if code == "000":
-        if not cross:
-            return "сервер не отвечает на запросы с rf1; из-за границы проверить сейчас не через что"
-        if cross[1] == "000":
-            return (f"сервер не отвечает ни с rf1, ни через зарубежную ноду ({cross[0]}) — выключен, завис "
-                    "или у хостера пропала сеть")
-        return (f"через зарубежную ноду ({cross[0]}) сервер отвечает, а с rf1 — нет: блокировка или сбой связи "
-                "между РФ и сервером")
-    if code == "403":
-        return "веб-сервер жив, но отказал rf1 в доступе — возможно, адрес rf1 пропал из списка разрешённых"
+        return "нет HTTP-ответа"
+    if code == BAD_FORMAT:
+        return "неожиданный формат подписки"
+    if isinstance(code, str) and re.fullmatch(r"[1-5][0-9]{2}", code):
+        return "HTTP " + code
+    return "нет результата"
+
+
+def site_components(name, now):
+    cfg = SITE_CFG.get("site_diagnostics", {}).get(name)
+    if cfg is None:
+        return []
+    try:
+        sample = site_sample(cfg.get("host"), now)
+        if not sample:
+            return ["Нет свежих метрик приложения."]
+        lines = []
+        if sample.get("docker_ok") is True and isinstance(sample.get("containers"), list):
+            for role, label in SITE_COMPONENTS:
+                key = cfg.get(role)
+                if isinstance(key, str) and key.strip():
+                    lines.append(f"{label} — {site_app_state(sample['containers'], key)}")
+        if lines:
+            lines.insert(0, f"<b>Docker · срез {hm(sample['ts'])} МСК</b>")
+        else:
+            lines.append("Docker — нет данных о компонентах")
+        if cfg.get("bot_api") is True:
+            route = sample.get("egress") or {}
+            stamp = route.get("ts")
+            status = None
+            if type(stamp) is int and 0 <= now - stamp <= SITE_METRICS_MAX_AGE:
+                status = {"ok": "получен ожидаемый HTTP 401", "mapping": "расхождение адресов",
+                          "unexpected": "нет ожидаемого ответа"}.get(route.get("api"))
+            lines.append(f"Бот → панель · {hm(stamp)} МСК — {status}" if status
+                         else "Бот → панель — нет свежего результата")
+        return lines
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return ["Нет свежих метрик приложения."]
+
+
+def site_context(name, sites, now):
+    lines = site_components(name, now)
+    # The panel may have a custom display name. Never infer it from list order.
+    panels = [n for n, _ in SITES if SITE_KEYS.get(n) == "panel"]
+    if len(panels) == 1 and (name == SUB_NAME or SITE_KEYS.get(name) == "cabinet"):
+        panel = (sites or {}).get(panels[0], {})
+        ts = panel.get("ts")
+        if type(ts) in (float, int) and ts > 0 and 0 <= now - ts <= DEEP_EVERY + 120:
+            lines.append(f"Панель с точки мониторинга · {hm(ts)} МСК — {site_result(panel.get('code'))}")
+        else:
+            lines.append("Панель — нет свежего результата")
+    return lines
+
+
+def site_hint(name, code):
+    if code in ("401", "403"):
+        return "Проверьте права доступа и ответ веб-сервера для точки мониторинга."
+    if code == BAD_FORMAT:
+        return "Проверьте формат ответа и выдачу профиля в панели."
+    if code == "000":
+        return "Проверьте DNS, TLS и доступность веб-входа. Причина пока неясна."
     if name == SUB_NAME:
-        return ("сервер подписки жив, но подписку не отдаёт — не работает сама страница подписки или панель, "
-                "у которой она берёт данные")
-    if code.startswith("5"):
-        return "веб-сервер жив, а приложение за ним не отвечает — упал или перезапускается контейнер"
-    return "сайт отвечает не так, как обычно"
+        return "Проверьте прокси, выдачу подписки и связь приложения с панелью."
+    if SITE_KEYS.get(name) == "cabinet":
+        return "Проверьте прокси и передачу запросов к странице и API."
+    return "Проверьте веб-вход и журналы приложения."
 
 
-def site_alert(name, v, was_since, cross):
+def site_notice(name, v, cross, now, sites, repeat=False):
+    code = v["code"]
+    title = "Ошибка загрузки подписки" if name == SUB_NAME else "Ошибка проверки · " + html.escape(name)
+    head = (f"⏳ <b>{title}</b> · уже {dur(now - v['since'])}" if repeat
+            else f"🔴 <b>{title}</b> · с {hm(v['since'])} МСК")
+    lines = [head, f"Основная точка · {hm(v['ts'])} МСК — {site_result(code)}"]
+    if code == "000":
+        scope = "корень сайта без подписки" if name == SUB_NAME else "тот же адрес"
+        if cross:
+            lines.append(f"Другая нода ({scope}) — {site_result(cross[1])}")
+        else:
+            lines.append("Нет результата со второй точки.")
+    try:
+        lines.extend(site_context(name, sites, time.time()))
+    except Exception:
+        # Optional data must never suppress an availability alert.
+        lines.append("Дополнительные данные недоступны.")
+    impact = SITE_IMPACT.get(name)
+    if isinstance(impact, str) and impact:
+        lines.append(html.escape(impact[:320]))
+    lines.append(site_hint(name, code))
+    return "\n".join(lines)
+
+
+def site_alert(name, v, was_since, cross, sites=None):
     if v["status"] == "OK":
-        return (f"✅ <b>Снова отвечает: {name}</b>\nПерерыв {dur(v['since'] - was_since)} "
+        return (f"✅ <b>Снова отвечает: {html.escape(name)}</b>\nПерерыв {dur(v['since'] - was_since)} "
                 f"(с {hm(was_since)} до {hm(v['since'])} МСК).")
-    return (f"🔴 <b>Не отвечает: {name}</b>\nС {hm(v['since'])} МСК: {site_detail(v['code'])}.\n"
-            f"<b>Похоже на:</b> {html.escape(site_reason(name, v['code'], cross))}.\n"
-            f"<b>Для пользователей:</b> {SITE_IMPACT[name]}")
+    return site_notice(name, v, cross, v["ts"], sites)
 
 
-def site_remind(name, v, cross, now):
-    return (f"⏳ <b>Всё ещё не отвечает: {name}</b> — уже {dur(now - v['since'])} (с {hm(v['since'])} МСК).\n"
-            f"Сейчас: {site_detail(v['code'])}. <b>Похоже на:</b> {html.escape(site_reason(name, v['code'], cross))}.")
+def site_remind(name, v, cross, now, sites=None):
+    return site_notice(name, v, cross, now, sites, repeat=True)
 
 
 def level_step(store, name, lvl, confirm):
@@ -1589,7 +1693,7 @@ def main():
         v["n"], v["fails"] = v["n"] + 1, v["fails"] + (obs != "OK")
         v["hr"]["n"], v["hr"]["fails"] = v["hr"]["n"] + 1, v["hr"]["fails"] + (obs != "OK")
         if obs != "OK":
-            log(f"сайт «{name}» не ответил: {site_detail(code)}")
+            log(f"проверка «{name}»: {site_result(code)}")
         if obs == v["status"]:
             v["cand"], v["streak"] = obs, 0
         else:
@@ -1605,11 +1709,11 @@ def main():
                 else:
                     v["inc"], v["hr"]["inc"] = v["inc"] + 1, v["hr"]["inc"] + 1
                 cross = site_cross(name, via) if code == "000" else None
-                alerts.append(site_alert(name, v, was_since, cross))
+                alerts.append(site_alert(name, v, was_since, cross, sites))
                 log(f"сайт «{name}»: состояние {obs}" + (f", через {cross[0]} — код {cross[1]}" if cross else ""))
         if v["status"] == "DOWN" and obs == "DOWN" and now - v["last_remind"] >= REMIND_EVERY:
             v["last_remind"] = now
-            alerts.append(site_remind(name, v, site_cross(name, via) if code == "000" else None, now))
+            alerts.append(site_remind(name, v, site_cross(name, via) if code == "000" else None, now, sites))
     for v in sites.values():
         if v["status"] != "OK":
             v["hr"]["bad"] += elapsed
