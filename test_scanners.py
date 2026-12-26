@@ -164,6 +164,26 @@ with tempfile.TemporaryDirectory() as tmp:
     json.dump({"clients": {"1.2.3.77": [100, "user_gov", 4], "8.8.8.8": [100, "user_ok", 1], "2a00:1:5:6::": [100, "u6", 1]}},
               open(s.CLIENTS_FILE, "w"))
     r = s.cmd_scan_clients()
+    check("incomplete map still reports matches", r["coverage"] == "partial" and len(r["clients"]) == 2)
+    with open(s.CLIENTS_FILE) as f:
+        complete = json.load(f)
+    now = int(s.time.time())
+    s.ACCESS_LOG = os.path.join(tmp, "access.log")
+    with open(s.ACCESS_LOG, "w") as f:
+        f.write("x")
+    complete.update(checked=now, continuous_since=now-86401, pos=1, ino=os.stat(s.ACCESS_LOG).st_ino)
+    check("lagging reader is partial", not s.full_map(dict(complete, pos=0)))
+    check("rotated log is partial", not s.full_map(dict(complete, ino=-1)))
+    with open(s.CLIENTS_FILE, "w") as f:
+        json.dump(complete, f)
+    r = s.cmd_scan_clients()
+    check("scan-clients coverage", r.get("coverage") == "ok" and r.get("checked") == 3)
+    os.utime(s.CLIENTS_FILE, (100, 100))
+    check("scan-clients stale", s.cmd_scan_clients().get("coverage") == "stale")
+    future = s.time.time() + 120
+    os.utime(s.CLIENTS_FILE, (future, future))
+    check("scan-clients future", s.cmd_scan_clients().get("coverage") == "stale")
+    os.utime(s.CLIENTS_FILE, None)
     check("scan-clients: наши клиенты, попавшие в список", set(r["clients"]) == {"1.2.3.77", "2a00:1:5:6::"}
           and r["clients"]["1.2.3.77"]["user"] == "user_gov")
     # --- обновление на бою — state и файлы прежней версии (1.3.0) читаются, всё восстанавливается в новой таблице
@@ -228,6 +248,7 @@ with tempfile.TemporaryDirectory() as tmp:
           and sm["per_list"] == {"antiscanner": 1, "government_networks": 2, "skipa": 1, "c24be_gov": 2,
                                  "antiscanner_sngvy": 2} and sm["extra"] == 1)
     check("разослано на все серверы одинаково", set(loads) == {"DE7", "NL1"} and loads["DE7"] == loads["NL1"] and "203.0.113.0/24" in loads["DE7"])
+    check("сверка клиентов отдельно от рассылки", sm["client_checks"] == {"DE7": "legacy", "NL1": "unknown"})
     check("кто не принял — видно", sm["hosts"] == {"DE7": "ok", "NL1": "ошибка: timeout"})
     check("наш клиент в списке — с указанием, в каких", sm["clients"]["4.4.1.9"]["list"] == "государственные сети, госорганы РФ (C24Be)"
           and sm["clients"]["4.4.1.9"]["node"] == "DE7")
@@ -247,8 +268,17 @@ with tempfile.TemporaryDirectory() as tmp:
     check("итог сохранён для отчёта", json.load(open(os.path.join(tmp, "summary.json"), encoding="utf-8"))["nets"] == 7)
     sent.clear()
 
+    def broken(h, args, inp=None):
+        raise TimeoutError()
+    with tempfile.TemporaryDirectory() as faildir:
+        failed = sl.run([], fetcher=lambda n: LST[n], run_ctl=broken, hosts=HOSTS, now=1500, base=faildir)
+    check("no replies never means success", set(failed["hosts"]) == set(HOSTS) and
+          all(v.startswith("ошибка") for v in failed["hosts"].values()))
     def ctl_ok(h, args, inp=None):
-        return ctl("DE7", args, inp)
+        r = ctl("DE7", args, inp)
+        if args == ["scan-clients"]:
+            r.update(coverage="ok", checked=1)
+        return r
     sl.run([], fetcher=lambda n: LST[n], run_ctl=ctl_ok, hosts=HOSTS, send=sent.append, now=2000, base=tmp)
     check("всё приняли, клиент уже известен — молчим", sent == [])
     sm = sl.run(["--dry"], fetcher=lambda n: None, run_ctl=None, hosts=HOSTS, send=sent.append, now=3000, base=tmp)

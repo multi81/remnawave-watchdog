@@ -1,0 +1,43 @@
+server:
+    interface: 127.0.0.1
+    port: 15535
+    access-control: 127.0.0.1/32 allow
+    access-control: 0.0.0.0/0 refuse
+    do-ip6: no
+    username: ""
+    chroot: ""
+    directory: "/etc/unbound"
+    pidfile: ""
+    use-syslog: no
+    verbosity: 0
+    log-queries: no
+    log-replies: no
+    do-not-query-localhost: no
+    tls-cert-bundle: "/etc/ssl/certs/ca-certificates.crt"
+    trust-anchor-file: "/usr/share/dns/root.key"
+    harden-dnssec-stripped: yes
+    msg-cache-size: 2m
+    rrset-cache-size: 4m
+    num-threads: 1
+forward-zone:
+    name: "ru."
+    forward-first: no
+    forward-addr: 127.0.0.53@53
+forward-zone:
+    name: "su."
+    forward-first: no
+    forward-addr: 127.0.0.53@53
+forward-zone:
+    name: "xn--p1ai."
+    forward-first: no
+    forward-addr: 127.0.0.53@53
+forward-zone:
+    name: "vk.com."
+    forward-first: no
+    forward-addr: 127.0.0.53@53
+forward-zone:
+    name: "."
+    forward-tls-upstream: yes
+    forward-first: no
+    forward-addr: 1.1.1.1@853#one.one.one.one
+    forward-addr: 9.9.9.9@853#dns.quad9.net

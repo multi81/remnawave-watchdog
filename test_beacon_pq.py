@@ -35,6 +35,10 @@ def pq_resolv(*spares):
                      + ["options timeout:2 attempts:1 edns0 trust-ad", "search example"]) + "\n"
 
 
+_read = nb.read_text
+nb.read_text = lambda path, *a, **k: None if path == "/etc/node-dns.mode" else _read(path, *a, **k)
+
+
 def setup(resolv, env=None, flags=(), card=None, log="", active=True, resolved="1.1.1.1", answers=True,
           docker=None, bak=True):
     """Стенд маячка во временной папке. env — текст dns.env (None — файла нет), bak=False — /root не виден."""

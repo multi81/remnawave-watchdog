@@ -126,3 +126,8 @@ python3 test_address_tls.py
 python3 test_address_trust.py
 python3 test_shield_allow_sync.py
 ```
+
+
+## Исходящий IPv4
+
+[Контроль адресов панели и бота, проверка связи с нодами](EGRESS.md)

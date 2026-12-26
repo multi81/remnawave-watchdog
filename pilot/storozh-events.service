@@ -1,0 +1,26 @@
+[Unit]
+Description=Storozh event observation pilot
+After=network-online.target
+ConditionPathExists=/var/lib/channel-watch/events-pilot/start
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/storozh-events/observe.py
+TimeoutStartSec=115
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/channel-watch/events-pilot
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=192M
+CPUQuota=20%
+LimitCORE=0

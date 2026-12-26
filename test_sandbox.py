@@ -93,6 +93,8 @@ class Env:
         self.jc = os.path.join(self.root, "journalctl")
         self.write(self.sc, FAKE_SYSTEMCTL)
         self.write(self.jc, FAKE_JOURNALCTL)
+        os.chmod(self.sc, 0o700)
+        os.chmod(self.jc, 0o700)
 
     @staticmethod
     def write(path, text):

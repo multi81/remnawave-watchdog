@@ -7,7 +7,8 @@
 #     --buffer  потолок TCP-буфера (по умолчанию 16777216 = 16 МБ; на 1 ГБ памяти разумно 8388608)
 #     --swap    создать /swapfile этого размера, если swap нет совсем (по умолчанию не создаётся)
 #     --journal ограничить журнал systemd
-#     --check   ничего не менять, только показать, что отличается от профиля. Можно не от root, но тогда неполно:
+#     --check   код 0 — основные проверки пройдены, 4 — расхождение, 5 — неполные данные без расхождений.
+#               ничего не менять, только показать, что отличается от профиля. Можно не от root, но тогда неполно:
 #               MPTCP-слушателей ss без root видит только при модуле mptcp_diag и без владельцев, а контейнеры
 #               со своей сетью не проверяются вовсе (об этом печатается «?»)
 #
@@ -53,7 +54,11 @@ if [ "$CHECK" = 0 ] && [ "$(id -u)" != 0 ]; then
   a=""; [ ${#ARGS[@]} = 0 ] || a=$(printf ' %q' "${ARGS[@]}")
   echo "нужен root: sudo bash $SELF$a (без root можно только bash $SELF --check)"; exit 1
 fi
-IF=$(ip -o route show default | awk '{print $5; exit}')
+if [ "$CHECK" = 1 ]; then
+  IF=$(ip -o route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}' || true)
+else
+  IF=$(ip -o route show default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}')
+fi
 root_qdisc() { tc qdisc show dev "$IF" root 2>/dev/null | awk 'NR==1{print $2}'; }
 # дочерние очереди mq: только строки с parent, без ingress/clsact (их ставят фильтры tc, это не очереди отправки)
 mq_kids() { tc qdisc show dev "$IF" 2>/dev/null | awk '/ parent / && $2 !~ /^(mq|ingress|clsact)$/ {print $2}' | sort -u | paste -sd, -; }
@@ -129,12 +134,13 @@ mptcp_owners() {
 # контейнеры со своей сетью, где кто-то слушает MPTCP: «имя число» (из сети хоста ss их не видит); строка «? …» —
 # проверить не удалось. Нужен root (nsenter). docker и nsenter — с пределом времени: зависший dockerd не вешает скрипт.
 mptcp_containers() {
-  command -v docker >/dev/null 2>&1 && command -v nsenter >/dev/null 2>&1 || return 0
+  command -v docker >/dev/null 2>&1 || return 0
+  command -v nsenter >/dev/null 2>&1 || { echo "? нет nsenter для проверки контейнеров"; return 0; }
   local ids id info name mode pid l rc
-  ids=$(timeout 10 docker ps -q 2>/dev/null) || { rc=$?; [ "$rc" != 124 ] || echo "? docker не ответил — контейнеры со своей сетью не проверены"; return 0; }
+  ids=$(timeout 10 docker ps -q 2>/dev/null) || { echo "? docker не ответил — контейнеры со своей сетью не проверены"; return 0; }
   for id in $ids; do
     info=$(timeout 10 docker inspect -f '{{.Name}} {{.HostConfig.NetworkMode}} {{.State.Pid}}' "$id" 2>/dev/null) || {
-      rc=$?; if [ "$rc" = 124 ]; then echo "? docker не ответил — контейнеры со своей сетью проверены не все"; return 0; fi; continue; }
+      rc=$?; if [ "$rc" = 124 ]; then echo "? docker не ответил — контейнеры со своей сетью проверены не все"; return 0; fi; echo "? docker inspect не вернул данные"; continue; }
     read -r name mode pid <<<"$info"
     case "$mode" in host|container:*|"") continue ;; esac
     l=$(mptcp_ss "" timeout 5 nsenter -t "$pid" -n) || {
@@ -198,17 +204,42 @@ show() {
        "fin_timeout=$(sysctl -n net.ipv4.tcp_fin_timeout) буфер=$(sysctl -n net.core.rmem_max)"
 }
 if [ "$CHECK" = 1 ]; then
+  # Only the read-only path uses the monitoring exit codes.
+  drift=0; unknown=0
+  diff_flag() { echo "  ✗ $*"; drift=1; }
+  incomplete() { echo "  ? $*"; unknown=1; }
   show
-  [ "$(sysctl -n net.ipv4.tcp_congestion_control)" = bbr ] || echo "  ✗ не BBR"
-  case "$(qdisc)" in
-    fq) ;;
-    mq/*) echo "  ✗ очередь $(qdisc): дочерние очереди многоочередной карты не fq — sudo bash $SELF пересоздаст корень mq" \
-               "(дочерние возьмут default_qdisc=fq)" ;;
-    *) echo "  ✗ очередь не fq" ;;
+  cc=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)
+  case "$cc" in
+    bbr) ;;
+    "") incomplete "TCP congestion control недоступен" ;;
+    *) diff_flag "TCP $cc, ожидается BBR" ;;
   esac
-  [ "$(sysctl -n net.mptcp.enabled 2>/dev/null || echo 0)" = 0 ] || echo "  ✗ MPTCP включён"
-  mptcp_report || true
-  [ "$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null || echo 0)" -ge 65536 ] || echo "  ✗ мала таблица соединений"
+  q=""
+  if [ -n "$IF" ]; then q=$(qdisc 2>/dev/null || true); fi
+  case "$q" in
+    fq|cake) ;;
+    ""|mq/\?) incomplete "очередь неизвестна" ;;
+    *) diff_flag "очередь $q, ожидается fq или cake" ;;
+  esac
+  mp=$(sysctl -n net.mptcp.enabled 2>/dev/null || true)
+  case "$mp" in
+    0) ;;
+    1) diff_flag "MPTCP включён" ;;
+    *) incomplete "нет значения net.mptcp.enabled" ;;
+  esac
+  report=$(mptcp_report) || drift=1
+  if [ -n "$report" ]; then
+    printf '%s\n' "$report"
+    if grep -q '^[[:space:]]*?' <<< "$report"; then unknown=1; fi
+  fi
+  ct=$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null || true)
+  case "$ct" in
+    ''|*[!0-9]*) incomplete "нет значения conntrack_max" ;;
+    *) [ "$ct" -ge 100000 ] || diff_flag "таблица соединений $ct, минимум 100000" ;;
+  esac
+  if [ "$drift" = 1 ]; then exit 4; fi
+  if [ "$unknown" = 1 ]; then exit 5; fi
   exit 0
 fi
 B=/root/node-tune-backup/$(date +%Y%m%d-%H%M%S); install -d -m 700 "$B"
@@ -301,7 +332,7 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'IF=$(ip -o route show default | awk "{print \$5; exit}"); [ -n "$IF" ] || exit 0; R=$(tc qdisc show dev "$IF" root | awk "NR==1{print \$2}"); if [ "$R" = fq_codel ]; then tc qdisc replace dev "$IF" root fq; elif [ "$R" = mq ] && tc qdisc show dev "$IF" | grep " parent " | grep -vqE "^qdisc (mq|fq|ingress|clsact) "; then H=1; tc qdisc show dev "$IF" root | grep -q "^qdisc mq 1: " && H=2; tc qdisc replace dev "$IF" root handle $H: mq; fi; true'
+ExecStart=/bin/sh -c 'IF=$(ip -o route show default | xargs -n1 | grep -A1 -m1 "^dev$" | tail -n +2); [ -n "$IF" ] || exit 0; R=$(tc qdisc show dev "$IF" root | awk "NR==1{print \$2}"); if [ "$R" = fq_codel ]; then tc qdisc replace dev "$IF" root fq; elif [ "$R" = mq ] && tc qdisc show dev "$IF" | grep " parent " | grep -vqE "^qdisc (mq|fq|ingress|clsact) "; then H=1; tc qdisc show dev "$IF" root | grep -q "^qdisc mq 1: " && H=2; tc qdisc replace dev "$IF" root handle $H: mq; fi; true'
 [Install]
 WantedBy=multi-user.target
 UNIT

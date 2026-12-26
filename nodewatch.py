@@ -241,7 +241,7 @@ def dns_flags(x):
 
 
 def tune_flags(t):
-    """Сетевой профиль слетел (node_tune.sh: bbr, fq или cake, таблица соединений ≥ 65536, MPTCP выключен и слушателей
+    """Сетевой профиль слетел (node_tune.sh: bbr, fq или cake, таблица соединений ≥ 100000, MPTCP выключен и слушателей
     MPTCP нет ни в сети хоста, ни в контейнерах со своей сетью) — короткие пометки."""
     if not isinstance(t, dict):
         return []   # старый маячок без профиля — молчим
@@ -261,7 +261,7 @@ def tune_flags(t):
             if isinstance(k, int) and not isinstance(k, bool) and k > 0:
                 out.append(f"MPTCP в контейнере {str(name)[:64]}: {k} "
                            "(перезапустить контейнер или net.mptcp.enabled=0 в sysctls)")
-    if isinstance(t.get("conntrack_max"), int) and t["conntrack_max"] < 65536:
+    if type(t.get("conntrack_max")) is int and t["conntrack_max"] < 100000:
         out.append(f"таблица соединений {t['conntrack_max']}")
     return out
 

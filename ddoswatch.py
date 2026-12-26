@@ -318,7 +318,7 @@ def metric_lines(m):
 
 
 def server_label(name):
-    """«бот · 203.0.113.5 · бот Bedolaga» — имя, адрес и пометка из ddos.json (что есть)."""
+    """«бот · 203.0.113.5 · служебный бот» — имя, адрес и пометка из ddos.json (что есть)."""
     addr, note = HOST_INFO.get(name) or (None, None)
     return " · ".join(html.escape(str(x)) for x in (name, addr, note) if x)
 
@@ -934,17 +934,24 @@ def ports_line(sh):
     return ("🎯 <b>Куда бьют:</b> " + ", ".join("%s (%s)" % (html.escape(str(p)), cnt(n)) for p, n in ports)) if ports else ""
 
 
+def incident_details(addresses, clients):
+    if clients is None or os.environ.get("STOROZH_INCIDENT_IP_LOOKUP") != "1":
+        return {}
+    eligible = [a for a in addresses if a not in clients]
+    return ip_details(eligible) if eligible else {}
+
+
 def suspects_block(sh, ts, clients=None):
     """Источники для сообщения об атаке: кто больше всех сверх порога, с пометкой наш/не наш."""
     lim = (sh.get("limits") or {}).get("rate", 200)
     lines = ["🛡 <b>Больше всех сверх порога</b> (%d новых соединений в секунду с адреса) за 10 минут:" % lim]
     shown = [a for a, _ in sh["suspects"][:SHIELD_OFFER_IPS]]
-    info, scan = ip_details(shown), scan_membership(shown)
+    info, scan = incident_details(shown, clients), scan_membership(shown)
     for a, p in sh["suspects"][:SHIELD_OFFER_IPS]:
         v = (clients or {}).get(a)
         mark = ("✅ наш клиент (%s, %s, %s)" % (html.escape(str(v.get("user", ""))[:28]), html.escape(str(v.get("node", ""))),
                                                ago_ru(v.get("last", ts), ts)) if v else
-                "❓ не клиент" if clients is not None else "сверка с клиентами не удалась")
+                "❓ нет совпадения за сутки" if clients is not None else "сверка с клиентами не удалась")
         lines.append("• <code>%s</code> — %s лишних — %s" % (html.escape(a), cnt(p), mark))
         extra = ip_line(info.get(a), scan.get(a, ""))
         if extra:
@@ -984,12 +991,12 @@ def shield_offer_text(name, sh, ts, attack=None, clients=None):
         lines.append(pl)
     lines += ["", "Больше всех сверх порога (%d новых соединений в секунду с адреса) за 10 минут:" % lim]
     shown0 = [a for a, _ in sh["suspects"][:SHIELD_OFFER_IPS]]
-    info, scan = ip_details(shown0), scan_membership(shown0)
+    info, scan = incident_details(shown0, clients), scan_membership(shown0)
     for a, p in sh["suspects"][:SHIELD_OFFER_IPS]:
         v = (clients or {}).get(a)
         mark = ("✅ наш клиент (%s, %s, %s)" % (html.escape(str(v.get("user", ""))[:28]), html.escape(str(v.get("node", ""))),
                                                ago_ru(v.get("last", ts), ts)) if v else
-                "❓ не клиент" if clients is not None else "сверка с клиентами не удалась")
+                "❓ нет совпадения за сутки" if clients is not None else "сверка с клиентами не удалась")
         lines.append("• <code>%s</code> — %s лишних — %s" % (html.escape(a), cnt(p), mark))
         extra = ip_line(info.get(a), scan.get(a, ""))
         if extra:
@@ -1490,7 +1497,9 @@ def main(argv):
         if dry:
             print("[не отправлено, --dry, кнопки щита]\n" + text)
             continue
-        oid = shieldbot.send_incident(o["host"], "attack" if attack_kind else "block", o.get("ips") or [], text,
+        if cl is None and o.get("ips"):
+            text += "\nНеполная сверка клиентов. Адресная блокировка недоступна."
+        oid = shieldbot.send_incident(o["host"], "attack" if attack_kind else "block", (o.get("ips") or []) if cl is not None else [], text,
                                       clients=list(cl or {}), peak=o.get("peak"))
         if not oid and attack_kind:   # без кнопок, но об атаке сказать надо
             send(text)

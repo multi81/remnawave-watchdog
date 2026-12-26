@@ -648,13 +648,39 @@ def in_scanners(addr, by_len):
     return False
 
 
+ACCESS_LOG = "/var/log/remnanode/access.log"
+
+
+def full_map(data):
+    if not isinstance(data, dict) or not isinstance(data.get("clients"), dict):
+        return False
+    start, checked = data.get("continuous_since"), data.get("checked")
+    if type(start) is not int or type(checked) is not int or not (0 < start <= checked-86400 and -1 <= time.time()-checked <= 145):
+        return False
+    try:
+        log = os.stat(ACCESS_LOG)
+        return log.st_size == data.get("pos") and log.st_ino == data.get("ino")
+    except OSError:
+        return False
+
+
 def cmd_scan_clients():
     """Наши клиенты (по журналу Xray за сутки), чьи адреса попали в список сканеров."""
     by_len, out = load_scanner_nets(), {}
-    for k, v in load_clients().items():
+    data = load_json(CLIENTS_FILE, None)
+    if not isinstance(data, dict) or not isinstance(data.get("clients"), dict):
+        return {"ok": True, "clients": {}, "coverage": "unavailable"}
+    if not by_len:
+        return {"ok": True, "clients": {}, "coverage": "no_lists"}
+    # File timestamps can lead the process clock by a fraction of a second.
+    if not -1 <= time.time() - os.stat(CLIENTS_FILE).st_mtime <= 600:
+        return {"ok": True, "clients": {}, "coverage": "stale"}
+    for k, v in data["clients"].items():
         if in_scanners(k, by_len):
             out[k] = {"user": v[1] if len(v) > 1 else "", "last": v[0], "n": v[2] if len(v) > 2 else 0}
-    return {"ok": True, "clients": out}
+    full = full_map(data)
+    return {"ok": True, "clients": out, "coverage": "ok" if full else "partial",
+            "checked": len(data["clients"])}
 
 
 def cmd_load(c, st):
@@ -758,7 +784,9 @@ def cmd_unblock(c, st, addrs):
 
 def cmd_clients(addrs):
     """Кто из адресов — наш клиент: {адрес: {user, last, n, node}}."""
-    cl, out = load_clients(), {}
+    data = load_json(CLIENTS_FILE, None) or {}
+    cl, out = data.get("clients", {}), {}
+    full = full_map(data)
     for x in addrs:
         try:
             k = block_key(x)
@@ -767,7 +795,7 @@ def cmd_clients(addrs):
         if k in cl:
             v = cl[k]
             out[x] = {"user": v[1] if len(v) > 1 else "", "last": v[0], "n": v[2] if len(v) > 2 else 0}
-    return {"ok": True, "clients": out, "known": len(cl)}
+    return {"ok": True, "clients": out, "known": len(cl), "coverage": "ok" if full else "partial"}
 
 
 def parse_set(js, name):
@@ -950,7 +978,7 @@ def dispatch(argv, c, st, data=None):
 def ssh_argv(original):
     """SSH_ORIGINAL_COMMAND -> argv; только разрешённые команды, только простые слова (без кавычек и подстановок)."""
     parts = (original or "").split()
-    if not parts or parts[0] not in SSH_ALLOWED:
+    if not parts or parts[0] not in SSH_ALLOWED or "--clients" in parts:
         raise ValueError("команда не разрешена")
     if len(parts) > 60 or any(not all(ch.isalnum() or ch in ".:-_" for ch in p) for p in parts):
         raise ValueError("недопустимые символы")
@@ -994,13 +1022,16 @@ def unlock(fd):
 def main(argv):
     c, fd = cfg(), None
     try:
-        if argv[:1] == ["--ssh"]:
+        remote = argv[:1] == ["--ssh"]
+        if remote:
             argv = ssh_argv(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
             log("ssh: " + " ".join(argv)[:300])
         # список сканеров и allow-sync — до блокировки: зависшая передача по SSH (обрыв без FIN, EOF не придёт) держит
         # только эту команду, а tick, status и кнопки работают
         data = sys.stdin.read(STDIN_CMDS[argv[0]]) if len(argv) == 1 and argv[0] in STDIN_CMDS else None
         fd = lock()
+        if remote and argv[:1] == ["block"] and not full_map(load_json(CLIENTS_FILE, None)):
+            raise ValueError("нет полной свежей карты клиентов")
         st = load_json(STATE_FILE, {})   # state — только под блокировкой: иначе перетрём то, что записал соседний вызов
         st = st if isinstance(st, dict) else {}
         if argv[:1] == ["status"]:

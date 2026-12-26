@@ -142,7 +142,7 @@ SRCD = "source '%s'\n" % SCRIPT
 env = Env()
 rc, out = env.bash('[ "$(command -v ssh)" = "$FB/ssh" ] && [ "$(command -v systemctl)" = "$FB/systemctl" ] && echo FAKES')
 check("в окружении тестов ssh и systemctl — заглушки (настоящий ssh не вызывается)", rc == 0 and "FAKES" in out)
-rc, out = env.bash("ssh root@nowhere.invalid true; echo rc=$?")
+rc, out = env.bash("ssh -l root nowhere.invalid true; echo rc=$?")
 check("заглушка ssh не ходит наружу: неизвестный хост — код 255", "rc=255" in out and "нет хоста" in out)
 os.remove(os.path.join(env.fake, "ssh.log"))
 
@@ -547,12 +547,15 @@ rc, out = env.bash(CONF)
 check("devices.json без адреса и без panel_users.json — стоп, что дописать", rc == 1 and '"host"' in out)
 os.remove(env.f(W, "/etc/channel-watch/devices.json"))
 
-env.put(P, "/etc/ssh/ssh_host_ed25519_key.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOxW+hostkeyhostkeyhostkeyhostkeyhostke root@panel\n")
+# Synthetic SSH wire-format fixture, no real host key.
+import base64
+mock_host_key = base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00 " + bytes(range(32))).decode()
+env.put(P, "/etc/ssh/ssh_host_ed25519_key.pub", "ssh-ed25519 " + mock_host_key + " root@panel\n")
 KHC = PARSE + "KH=/etc/channel-watch/panel_known_hosts; di_known_hosts"
 rc, out = env.bash(KHC)
 kh = env.read(W, "/etc/channel-watch/panel_known_hosts")
 check("known_hosts: ключ сервера панели записан (имя, тип, ключ — без комментария)",
-      rc == 0 and kh == "panel.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOxW+hostkeyhostkeyhostkeyhostkeyhostke\n")
+      rc == 0 and kh == "panel.invalid ssh-ed25519 " + mock_host_key + "\n")
 rc, out = env.bash(KHC)
 check("known_hosts: повтор — уже есть, файл не меняется", rc == 0 and "уже есть" in out
       and env.read(W, "/etc/channel-watch/panel_known_hosts") == kh)

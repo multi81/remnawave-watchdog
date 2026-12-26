@@ -22,11 +22,13 @@
 отверг часть сетей) или в списке появились новые наши клиенты.
 Если итог не рассылается (больше ADDR4_MAX, ADDR6_MAX или ADDR6_NETS_MAX, пустой), summary.json всё равно пишется с заметкой и вам
 уходит сообщение; щиты остаются на прошлом списке, копии списков «прошлыми» не сохраняются.
-Запуск: scanlists.py [--dry] [--only ИМЯ] [--accept СПИСОК]
-  --dry — скачать и проверить, никуда не слать; --only — один сервер; --accept — принять новую копию списка вопреки
+Запуск: scanlists.py [--dry] [--only ИМЯ] [--accept СПИСОК:SHA256]
+  --dry — скачать и проверить, никуда не слать; --only — один сервер; --accept — принять сохранённую копию по SHA-256 вопреки
   «резко вырос» или «резко уменьшился» (можно несколько раз).
 """
 import datetime as dt
+import hashlib
+import tempfile
 import html
 import ipaddress
 import json
@@ -161,6 +163,38 @@ def fetch(name, routes=(None,)):
     return None
 
 
+def digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def approval_command(name, text):
+    return ACCEPT % (name + ":" + digest(text))
+
+
+def approved_copies(argv, base, now):
+    copies = {}
+    for i, flag in enumerate(argv):
+        if flag != "--accept":
+            continue
+        name, _, sha = (argv[i + 1] if i + 1 < len(argv) else "").partition(":")
+        if name not in LISTS or name in copies or not re.fullmatch("[0-9a-f]{64}", sha):
+            raise ValueError("ожидается --accept ИМЯ:SHA256 из последнего предупреждения")
+        try:
+            with open(os.path.join(base, name + ".pending.json"), encoding="utf-8") as file:
+                record = json.load(file)
+            text = record["text"]
+            with open(os.path.join(base, name + ".list"), encoding="utf-8") as file:
+                previous = file.read()
+            if (not isinstance(text, str) or digest(text) != sha or record["name"] != name
+                    or record["previous"] != digest(previous)
+                    or not 0 <= now - record["ts"] <= 86400 or not parse(text)[0]):
+                raise ValueError
+        except (OSError, KeyError, TypeError, ValueError):
+            raise ValueError(name + ": нет действующей копии с этим SHA-256, нужен новый замер") from None
+        copies[name] = text
+    return copies
+
+
 def choose(name, text, prev_text, accept=False):
     """Новая копия или прошлая. -> (текст, сети, заметка или ''). accept=True (--accept) — ни рост, ни уменьшение не
     проверять (вы посмотрели и приняли копию)."""
@@ -172,7 +206,7 @@ def choose(name, text, prev_text, accept=False):
         return prev_text or "", prev_nets, "%s: пустой или не разобрался — взята прошлая копия" % name
     if prev_nets and not accept and len(nets) < (1 - SHRINK_MAX) * len(prev_nets):
         return prev_text, prev_nets, ("%s: резко уменьшился (%d → %d сетей) — взята прошлая копия; если уменьшение законное,"
-                                      " принять: %s") % (name, len(prev_nets), len(nets), ACCEPT % name)
+                                      " принять: %s") % (name, len(prev_nets), len(nets), approval_command(name, text))
     if prev_nets and not accept:
         grew = len(nets) > GROW_MAX * len(prev_nets)
         for v in (4, 6):   # охват — по семействам, иначе IPv6 заслонит IPv4; мелкая добавка к маленькому списку —
@@ -182,7 +216,7 @@ def choose(name, text, prev_text, accept=False):
             return prev_text, prev_nets, ("%s: резко вырос (%d → %d сетей, %d → %d адресов IPv4, %s → %s сетей /32 IPv6)"
                                           " — взята прошлая копия; если рост законный, принять: %s") % (
                 name, len(prev_nets), len(nets), volume(prev_nets, 4), volume(nets, 4), v6_32(prev_nets), v6_32(nets),
-                ACCEPT % name)
+                approval_command(name, text))
     return text, nets, ""
 
 
@@ -413,46 +447,67 @@ def which_list(addr, per_list):
 
 def read(path, default=""):
     try:
-        return open(path, encoding="utf-8", errors="replace").read()
+        with open(path, encoding="utf-8", errors="replace") as file:
+            return file.read()
     except OSError:
         return default
 
 
 def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(path + ".tmp", path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".scan-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as file:
+            file.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def run(argv, fetcher=None, run_ctl=None, hosts=None, send=None, now=None, base=DIR, users=None, resolve=None,
-        self_addrs=None):
-    """Один проход. -> итог (dict). Все внешние вызовы подставляются (тесты). self_addrs — свой внешний адрес
-    (main берёт из self_addresses). Щиту, принявшему список сканеров, тем же проходом уходит allow-sync — свои
-    (sync_networks: ваши адреса, ddos.json, свой адрес), итог по серверам — summary["allow_sync"]. Из списка сканеров
-    вырезается шире: ещё ноды и точки (own_networks)."""
+        self_addrs=None, approved_sync=None, roster=None):
+    """Сводка и рассылка баз. Список доверия сохраняется без отдельного approved_sync.
+    Режим симуляции допускает пустую модель узлов. Реальная команда проверяет реестр до вызова run.
+    """
     now = now or time.time()
     dry = "--dry" in argv
-    accept = {argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--accept"}
-    notes, per_list, fresh = [], {}, {}
+    accept = approved_copies(argv, base, now)
+    notes, per_list, fresh, pending = [], {}, {}, {}
     for name in LISTS:
-        prev = read(os.path.join(base, name + ".list"))
-        text, nets, note = choose(name, fetcher(name), prev, accept=name in accept)
+        try:
+            with open(os.path.join(base, name + ".list"), encoding="utf-8") as file:
+                prev = file.read()
+        except FileNotFoundError:
+            prev = ""
+        # Approval is offline for list sources. Never mix an approved change with new downloads.
+        incoming = accept.get(name, prev) if accept else fetcher(name)
+        text, nets, note = choose(name, incoming, prev, accept=name in accept)
         if note:
             notes.append(note)
-        if text and not note:
-            fresh[name] = text   # «прошлой» копией станет, только если итог разослан
+        if text and not note and (not accept or name in accept):
+            fresh[name] = text
+        if not accept and not dry:
+            path = os.path.join(base, name + ".pending.json")
+            if incoming and "--accept " in note:
+                pending[name] = (set(parse(incoming)[0]), set(nets))
+                write(path, json.dumps(dict(name=name, text=incoming, previous=digest(prev), ts=int(now))))
+            elif os.path.exists(path):
+                os.unlink(path)
         per_list[name] = nets
-    for name in sorted(accept - set(LISTS)):
-        notes.append("--accept %s: такого списка нет (есть: %s)" % (name, ", ".join(LISTS)))
     behav = parse(read(os.path.join(base, BEHAVIOR + ".list")))[0]
     if behav:
         per_list[BEHAVIOR] = behav
     extra = parse(read(os.path.join(ETC, "scanners-extra.txt")))[0]
     exclude = parse(read(os.path.join(ETC, "scanners-exclude.txt")), wide=True)[0]
     unresolved = []
-    own = own_networks(hosts.values(), resolve=resolve, failed=unresolved)
+    own = own_networks((roster if roster is not None else hosts).values(), resolve=resolve, failed=unresolved)
     own += [n for n in resolve_names(list(self_addrs or []), resolve) if n not in own]
+    for name, (new, old) in pending.items():
+        trusted = own + exclude
+        overlaps = sum(any(n.version == a.version and n.overlaps(a) for a in trusted) for n in new)
+        notes.append("%s: добавлено %d, убрано %d, пересечений со своими и исключениями %d" %
+                     (name, len(new - old), len(old - new), overlaps))
     final, cut = combine(per_list, extra, exclude, own)
     addrs4, addrs6 = volume(final, 4), v6_32(final)
     nets6 = sum(1 for n in final if n.version == 6)
@@ -460,6 +515,8 @@ def run(argv, fetcher=None, run_ctl=None, hosts=None, send=None, now=None, base=
                "per_list": {k: len(v) for k, v in per_list.items()}, "extra": len(extra), "cut": cut,
                "unresolved": len(unresolved), "notes": notes, "hosts": {}, "clients": {}, "allow_sync": {}}
     hold = []
+    if unresolved:
+        hold.append("Не подтверждены все адреса своих серверов. Список сохранён без изменений.")
     if addrs4 > ADDR4_MAX:
         hold.append("в итоге %d адресов IPv4, больше предела %d — не рассылаю" % (addrs4, ADDR4_MAX))
     if addrs6 > ADDR6_MAX:
@@ -490,39 +547,81 @@ def run(argv, fetcher=None, run_ctl=None, hosts=None, send=None, now=None, base=
                            + ([unres_line] if unres_line else []) + ["Щиты работают на прошлом списке."]))
         return summary
     for name, text in fresh.items():
-        write(os.path.join(base, name + ".list"), text)
+        path = os.path.join(base, name + ".list")
+        previous = read(path)
+        if previous and previous != text:
+            write(path + ".before", previous)
+        write(path, text)
+        if name in accept:
+            os.unlink(os.path.join(base, name + ".pending.json"))
     body = "".join("%s\n" % n for n in final)
-    allow_body = "".join("%s\n" % n for n in sync_networks(hosts.values(), self_addrs, resolve))
+    # Scanner delivery cannot authorize new trusted addresses. Keep the existing set
+    # unless the caller supplied a complete, independently approved literal list.
+    allow_body = ""
+    if approved_sync:
+        approved = {str(ipaddress.ip_network(x, strict=True)) for x in approved_sync}
+        proposed = {str(n) for n in sync_networks(hosts.values(), self_addrs, resolve)}
+        if proposed == approved:
+            allow_body = "".join("%s\n" % n for n in sorted(approved))
+        else:
+            notes.append("Состав доверенных адресов не подтверждён. Прежний список сохранён.")
     res, sync, th = {}, {}, []
 
+    def safe_call(h, command, **kwargs):
+        try:
+            answer = run_ctl(h, [command], **kwargs)
+            if isinstance(answer, dict):
+                return answer
+        except Exception:
+            pass
+        return {"ok": False, "error": "нет подтверждения"}
+
     def push(h):
-        r = run_ctl(h, ["scanners-load"], inp=body)
+        r = safe_call(h, "scanners-load", inp=body)
         res[h] = r
         # тем же проходом — свои (allow-sync); щит, не принявший сканеры (недоступен), второй раз не ждём
         if (r or {}).get("ok") and allow_body:
-            sync[h] = run_ctl(h, ["allow-sync"], inp=allow_body)
+            sync[h] = safe_call(h, "allow-sync", inp=allow_body)
     for h in hosts:
         t = threading.Thread(target=push, args=(h,))
         t.start()
         th.append(t)
     for t in th:
         t.join(240)
-    for h in list(res):
+    for h in hosts:
         summary["allow_sync"][h] = allow_status(sync.get(h), sent=h in sync)
-    for h, r in res.items():
-        r = r or {}
+    for h in hosts:
+        r = res.get(h) or {"error": "нет подтверждения"}
         if not r.get("ok"):
             summary["hosts"][h] = "ошибка: %s" % str(r.get("error"))[:80]
         elif r.get("refused_total"):   # принял, но часть сетей отверг (например, шире /16) — видно в сводке
             summary["hosts"][h] = "ok, отвергнуто %s" % r["refused_total"]
         else:
             summary["hosts"][h] = "ok"
+    summary["client_checks"] = {}
+    summary["client_counts"] = {}
     for h in hosts:
-        r = run_ctl(h, ["scan-clients"])
-        for a, v in ((r or {}).get("clients") or {}).items() if (r or {}).get("ok") else []:
+        r = safe_call(h, "scan-clients")
+        ok = isinstance(r, dict) and r.get("ok") and isinstance(r.get("clients"), dict)
+        status = r.get("coverage", "legacy") if ok else "unknown"
+        if status not in ("legacy", "ok", "partial", "unavailable", "stale", "no_lists"):
+            status = "unknown"
+        if status == "ok":
+            count = r.get("checked")
+            if type(count) is int and len(r["clients"]) <= count <= 10**7:
+                summary["client_counts"][h] = count
+            else:
+                status = "legacy"
+        summary["client_checks"][h] = status
+        if status not in ("legacy", "ok", "partial"):
+            continue
+        for a, v in r["clients"].items():
             cur = summary["clients"].get(a)
             if not cur or v.get("last", 0) > cur.get("last", 0):
                 summary["clients"][a] = dict(v, node=h, list=which_list(a, per_list))
+    incomplete = sum(v != "ok" for v in summary["client_checks"].values())
+    if incomplete:
+        notes.append("Неполная проверка клиентских адресов. Нет полной сверки на узлах — %d" % incomplete)
     if users and summary["clients"]:   # кто это: ник, имя, подписка — из панели (если настроен доступ)
         info = users([v.get("user", "") for v in summary["clients"].values()]) or {}
         for v in summary["clients"].values():
@@ -554,22 +653,56 @@ def run(argv, fetcher=None, run_ctl=None, hosts=None, send=None, now=None, base=
 
 
 def main(argv):
+    import argparse
+    parser = argparse.ArgumentParser(description="Списки сканеров", allow_abbrev=False)
+    parser.add_argument("--accept", action="append", metavar="NAME:SHA256")
+    parser.add_argument("--only")
+    parser.add_argument("--dry", action="store_true")
+    args = parser.parse_args(argv)
+    if any(arg.startswith(("--accept=", "--only=")) for arg in argv):
+        parser.error("передайте значение отдельным аргументом")
+    if args.accept and args.only:
+        parser.error("нельзя менять общую копию только для одного сервера")
+    if args.dry:
+        return execute(argv)
+    # Serialize manual approvals with the periodic systemd job on Linux.
+    import fcntl
+    os.makedirs(DIR, exist_ok=True)
+    with open(os.path.join(DIR, ".sync.lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("уже идёт синхронизация")
+        try:
+            return execute(argv)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+
+def execute(argv):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import probe
     import shieldbot
-    hs = shieldbot.hosts()
+    hs = roster = shieldbot.hosts()
+    if not hs and "--dry" not in argv:
+        raise ValueError("Нет проверенного списка получателей. Базы и ожидающие копии сохранены.")
     if "--only" in argv:   # первый прогон на одном сервере (остальные ещё без команды scanners-load)
         only = argv[argv.index("--only") + 1]
-        hs = {k: v for k, v in hs.items() if k == only}
+        if only not in hs:
+            raise ValueError("неизвестный сервер --only")
+        hs = {only: hs[only]}
     routes = [None] + [r for r in probe.tg_routes() if r]
     s = run(argv, fetcher=lambda n: fetch(n, routes), run_ctl=lambda h, a, inp=None: shieldbot.run_ctl(h, a, hs, inp),
-            hosts=hs, send=None if "--dry" in argv else probe.tg_send, users=panel_users,
+            hosts=hs, roster=roster, send=None if "--dry" in argv else probe.tg_send, users=panel_users,
             self_addrs=[] if "--dry" in argv else self_addresses())
     print(json.dumps({k: v for k, v in s.items() if k != "clients"}, ensure_ascii=False))
     print("наших клиентов в списке:", len(s["clients"]))
     if "--dry" not in argv:
         probe.log("scanlists: сетей %d, серверов ok %d из %d, замечаний %d, клиентов в списке %d" % (
             s["nets"], sum(1 for v in s["hosts"].values() if v.startswith("ok")), len(s["hosts"]), len(s["notes"]), len(s["clients"])))
+    if "--accept" in argv and (s.get("sent") is False or ("--dry" not in argv and set(s["hosts"]) != set(hs)) or
+                              any(status != "ok" for status in s["hosts"].values())):
+        return 1
     return 0
 
 

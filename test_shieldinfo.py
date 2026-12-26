@@ -46,6 +46,11 @@ check("S7 хостинг и сканеры", "хостинг" in d.ip_line(FAKE[
       and d.ip_line(None) == "")
 sh = {"limits": {"rate": 200}, "mode": "watch", "suspects": [["5.6.7.8", 900], ["9.9.1.5", 400]], "suspects_total": 2,
       "ports": [["tcp/443", 21362], ["tcp/22", 98]]}
+os.environ.pop("STOROZH_INCIDENT_IP_LOOKUP", None)
+check("private by default", not d.incident_details(["5.6.7.8"], {}))
+os.environ["STOROZH_INCIDENT_IP_LOOKUP"] = "1"
+check("unknown coverage stays private", not d.incident_details(["5.6.7.8"], None))
+check("known clients stay private", not d.incident_details(["5.6.7.8"], {"5.6.7.8": {}}))
 t = d.shield_offer_text("бот", sh, 1000, clients={})
 check("S8 предложение щита: строка сервера с адресом, куда бьют, сведения под каждым адресом",
       "🖥 <b>Сервер:</b> бот · 203.0.113.5 · бот подписок" in t and "tcp/443 (21 362)" in t

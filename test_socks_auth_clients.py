@@ -572,6 +572,8 @@ if BASH:
                 'cat > /dev/null\n'
                 'echo \'{"users": []}\'\n')
 
+    os.chmod(os.path.join(fake, "docker"), 0o700)
+
     def prun(role, granted):
         log = os.path.join(work, "log")
         if os.path.exists(log):

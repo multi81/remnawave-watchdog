@@ -13,6 +13,7 @@ d.SCAN_DIR = "/nonexistent"
 import shield_ctl as s  # noqa: E402
 NFT_REAL = s.nft   # настоящий вызов nft (ниже его подменяют)
 import shieldbot as b  # noqa: E402
+b.hosts = lambda: {"DE7": {}, "ee1": {}}
 
 ok = 0
 
@@ -185,6 +186,8 @@ with tempfile.TemporaryDirectory() as tmp:
     runs = []
 
     def run(host, args, hs=None):
+        if args[0] == "clients":
+            return {"ok": True, "coverage": "ok", "clients": {}}
         if args == ["status"]:   # бот спрашивает статус для итога через 10 минут — в журнал вызовов не пишем
             return {"ok": True, "counters": {"dropped_blocked": 100}, "suspects": [["1.2.3.4", 50]]}
         runs.append((host, args))
@@ -192,11 +195,12 @@ with tempfile.TemporaryDirectory() as tmp:
             return {"ok": True, "blocked": args[2:], "until": DAY + 3600, "refused": []}
         return {"ok": True, "mode": "on", "until": DAY + 7200, "unblocked": ["1.2.3.4"]}
 
-    def press(data, frm=CHAT, chat=CHAT, now=DAY + 60):
+    def press(data, frm=CHAT, chat=CHAT, now=DAY + 60, mid=77):
         return b.handle({"callback_query": {"id": "q", "from": {"id": int(frm)}, "data": data,
-                                            "message": {"message_id": 77, "chat": {"id": int(chat)}}}},
+                                            "message": {"message_id": mid, "chat": {"id": int(chat)}}}},
                         CHAT, tg=tg, run=run, now=now, offers_path=OF)
 
+    check("wrong message", "отклонена" in press("sh:%s:b1" % oid, mid=78, now=DAY) and not runs)
     r = press("sh:%s:b1" % oid, frm="999", now=DAY)
     check("чужой нажал — отказ, ничего не выполнено", "чужого" in r and not runs)
     r = press("sh:%s:b1" % oid, now=DAY)
@@ -266,8 +270,12 @@ with tempfile.TemporaryDirectory() as tmp:
     r = s.cmd_clients(["8.8.8.8", "9.9.9.9", "2a03:1:2:3::77"])
     check("clients: кто наш, с пользователем", set(r["clients"]) == {"8.8.8.8", "2a03:1:2:3::77"}
           and r["clients"]["8.8.8.8"]["user"] == "user_42" and r["known"] == 2)
-    check("ssh: clients разрешена, --clients проходит", s.ssh_argv("clients 1.2.3.4") == ["clients", "1.2.3.4"]
-          and s.ssh_argv("block 3600 --clients 1.2.3.4")[2] == "--clients")
+    check("ssh: clients разрешена", s.ssh_argv("clients 1.2.3.4") == ["clients", "1.2.3.4"])
+    try:
+        s.ssh_argv("block 3600 --clients 1.2.3.4")
+        raise AssertionError("remote bypass")
+    except ValueError:
+        pass
     tx = s.clients_nft(CL)
     check("набор клиентов — одной транзакцией заново", tx.startswith("flush set inet storozh_shield clients4\nflush set inet storozh_shield clients6\n")
           and "add element inet storozh_shield clients4 { 8.8.8.8 }" in tx and "clients6 { 2a03:1:2:3:: }" in tx)
@@ -318,21 +326,23 @@ o = {"host": "DE7", "sh": SH1, "ts": DAY, "attack": None}
 txt = TXT(o, {"1.2.3.4": {"user": "user_100000001", "last": DAY - 600, "node": "DE7"}})
 check("предложение: наш клиент помечен, с пользователем, нодой и временем",
       "1.2.3.4</code> — 5 000 лишних — ✅ наш клиент (user_100000001, DE7, 10 мин назад)" in txt
-      and "5.6.7.8</code> — 1 200 лишних — ❓ не клиент" in txt and "Наших клиентов среди них: 1 из 2" in txt)
+      and "5.6.7.8</code> — 1 200 лишних — ❓ нет совпадения за сутки" in txt and "Наших клиентов среди них: 1 из 2" in txt)
 check("предложение: сверка не удалась — так и сказано", "сверка с клиентами не удалась" in TXT(o, None))
 
 # --- кнопки и выполнение
 kb = b.keyboard("x", "block", "DE7", 2, 1)["inline_keyboard"]
-check("кнопки при смеси: «чужих», щит, «всех и наших (1)», не трогать",
-      [r[0]["callback_data"] for r in kb] == ["sh:x:b1", "sh:x:on2", "sh:x:b1a", "sh:x:no"]
-      and kb[0][0]["text"] == "🛡 Заблокировать чужих на 1 ч" and "наших клиентов (1)" in kb[2][0]["text"])
+check("кнопки при смеси: «чужих», щит, не трогать",
+      [r[0]["callback_data"] for r in kb] == ["sh:x:b1", "sh:x:on2", "sh:x:no"]
+      and kb[0][0]["text"] == "🛡 Заблокировать чужих на 1 ч")
 kb = b.keyboard("x", "block", "DE7", 2, 2)["inline_keyboard"]
-check("кнопки, когда все наши: блокировки чужих нет", [r[0]["callback_data"] for r in kb] == ["sh:x:on2", "sh:x:b1a", "sh:x:no"])
+check("кнопки, когда все наши: блокировки чужих нет", [r[0]["callback_data"] for r in kb] == ["sh:x:on2", "sh:x:no"])
 check("кнопки без наших — как раньше", b.keyboard("x", "block", "DE7", 2, 0)["inline_keyboard"][0][0]["text"] == "🛡 Заблокировать на 1 ч")
 runs = []
 
 
 def run2(host, args, hs=None):
+    if args[0] == "clients":
+        return {"ok": True, "coverage": "ok", "clients": {}}
     runs.append((host, args))
     return {"ok": True, "blocked": [a for a in args[2:] if a != "--clients"], "until": DAY + 3600, "refused": []}
 
@@ -340,22 +350,30 @@ def run2(host, args, hs=None):
 offer = {"host": "DE7", "ips": ["1.2.3.4", "5.6.7.8"], "clients": ["1.2.3.4"]}
 b.execute(offer, "b1", run2)
 check("«чужих» — наш клиент не попадает в блокировку", runs[-1] == ("DE7", ["block", 3600, "5.6.7.8"]))
-b.execute(offer, "b1a", run2)
-check("«всех» — с --clients", runs[-1] == ("DE7", ["block", 3600, "--clients", "1.2.3.4", "5.6.7.8"]))
+check("обход через старую кнопку закрыт", not b.execute(offer, "b1a", run2)["ok"] and len(runs) == 1)
+def partial(host, args, hs=None):
+    assert args[0] == "clients"
+    return {"ok": True, "coverage": "partial", "clients": {}}
+def online(host, args, hs=None):
+    assert args[0] == "clients"
+    return {"ok": True, "coverage": "ok", "clients": {"5.6.7.8": {"last": 300}}}
+check("no partial block", not b.execute(offer, "b1", partial)["ok"])
+check("fresh client protected", not b.execute(offer, "b1", online)["ok"])
 r = b.execute({"host": "DE7", "ips": ["1.2.3.4"], "clients": ["1.2.3.4"]}, "b24", run2)
 check("все наши, а нажали «чужих» — ничего не блокируем", not r["ok"] and "наши клиенты" in r["error"])
 
 
 def ask(host, args, hs=None):
     if host == "DE7":
-        return {"ok": True, "clients": {"1.2.3.4": {"user": "u1", "last": 100, "n": 3}}}
+        return {"ok": True, "coverage": "ok", "clients": {"1.2.3.4": {"user": "u1", "last": 100, "n": 3}}}
     if host == "NL1":
-        return {"ok": True, "clients": {"1.2.3.4": {"user": "u1", "last": 500, "n": 1}}}
+        return {"ok": True, "coverage": "ok", "clients": {"1.2.3.4": {"user": "u1", "last": 500, "n": 1}}}
     return {"ok": False, "error": "timeout"}
 
 
 HS = {"DE7": {}, "NL1": {}, "ee1": {}}
-lc = b.lookup_clients(["1.2.3.4", "5.6.7.8"], HS, ask)
+check("one missing server closes the gate", b.lookup_clients(["1.2.3.4"], HS, ask) is None)
+lc = b.lookup_clients(["1.2.3.4", "5.6.7.8"], {"DE7": {}, "NL1": {}}, ask)
 check("сверка по всем нодам — самое свежее", lc == {"1.2.3.4": {"user": "u1", "last": 500, "n": 1, "node": "NL1"}})
 check("сверка: никто не ответил — None, не «чужие»", b.lookup_clients(["1.2.3.4"], HS, lambda *a: {"ok": False}) is None)
 with tempfile.TemporaryDirectory() as tmp:
@@ -385,6 +403,8 @@ with tempfile.TemporaryDirectory() as tmp:
     runs = []
 
     def run3(host, args, hs=None):
+        if args[0] == "clients":
+            return {"ok": True, "coverage": "ok", "clients": {}}
         if args == ["status"]:
             return {"ok": True, "counters": {"dropped_blocked": 1000 + 250 * len(runs)}, "suspects": []}
         runs.append((host, args))
@@ -996,7 +1016,8 @@ with tempfile.TemporaryDirectory() as tmp:
             r = s.parse_allow_sync(inp)
             return {"ok": True, "n": len(r[0]), "applied": True, "refused_total": len(r[1])}
         return {"ok": True, "clients": {}}
-    sm = sl.run([], fetcher=lambda n: "203.0.113.0/24\n" if n == "skipa" else "37.0.113.0/24\n", run_ctl=ctl, hosts=HS,
+    approved = [str(x) for x in sl.sync_networks(HS.values(), ["203.0.113.50"], no_dns)]
+    sm = sl.run([], approved_sync=approved, fetcher=lambda n: "203.0.113.0/24\n" if n == "skipa" else "37.0.113.0/24\n", run_ctl=ctl, hosts=HS,
                 send=msgs.append, now=1000, base=tmp, resolve=no_dns, self_addrs=["203.0.113.50"])
     body = syncs.get("DE7") or ""
     own_ = {ln for ln in body.splitlines()}

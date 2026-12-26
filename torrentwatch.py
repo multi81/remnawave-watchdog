@@ -34,6 +34,9 @@
 Запуск: torrentwatch.py [--dry] [--summary] [--week]   (--dry — печатает, ничего не шлёт и не сохраняет)
 """
 import datetime as dt
+import stat
+import tempfile
+from contextlib import contextmanager
 import html
 import json
 import os
@@ -89,6 +92,9 @@ def cfg(etc=None):
     for field in ("nodes", "skip_ids", "skip_users", "skip_prefixes"):
         if not isinstance(settings.get(field, []), list):
             raise ValueError("torrent.json: ожидается список " + field)
+    days = settings.get("label_retention_days", 0)
+    if type(days) is not int or not (days == 0 or 7 <= days <= 3650):
+        raise ValueError("label_retention_days: 0 или целое число от 7 до 3650")
     c.update(settings)
     for field in ("skip_users", "skip_prefixes"):
         c[field] = [str(x) for x in c.get(field) or [] if x]
@@ -668,24 +674,92 @@ def send_summary(text, rows, now, tg=None, chat=None, offers_path=None, send=Non
     return "ok"
 
 
+def _private_fd(path, flags, secure=True):
+    # The service directory is owned by the operator. Refuse links, devices and foreign files.
+    if os.path.islink(path):
+        raise OSError("unsafe label path")
+    fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or (hasattr(os, "geteuid") and info.st_uid != os.geteuid())):
+            raise OSError("unsafe label file")
+        if secure and hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
+def _label_lock(path):
+    # A separate inode keeps writers serialized across atomic replacement on Linux.
+    fd = _private_fd(os.fspath(path) + ".lock", os.O_CREAT | os.O_RDWR)
+    try:
+        if os.name == "posix":
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def save_label(rec, path=None):
     path = path or LABELS_FILE
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    with _label_lock(path):
+        fd = _private_fd(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as file:
+            file.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def maintain_labels(days, now, path=None):
+    path = path or LABELS_FILE
+    if type(days) is not int or not (days == 0 or 7 <= days <= 3650):
+        raise ValueError("invalid label retention")
+    if not os.path.lexists(path):
+        return 0
+    with _label_lock(path):
+        with os.fdopen(_private_fd(path, os.O_RDONLY), "rb") as src:
+            if not days:
+                return 0
+            keep, expired = [], 0
+            for line in src:
+                try:
+                    row = json.loads(line)
+                    ts = row.get("ts") if isinstance(row, dict) else None
+                except ValueError:
+                    ts = None
+                if type(ts) in (int, float) and 0 < ts < now - days * 86400:
+                    expired += 1
+                else:
+                    keep.append(line)
+        if expired:
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".labels-")
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.writelines(keep)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+        return expired
 
 
 def load_labels(path=None, since=0):
     path = path or LABELS_FILE
     out = []
     try:
-        with open(path, encoding="utf-8") as f:
+        with os.fdopen(_private_fd(path, os.O_RDONLY, secure=False), encoding="utf-8", errors="replace") as f:
             for ln in f:
                 try:
                     r = json.loads(ln)
                 except ValueError:
                     continue
-                if isinstance(r, dict) and r.get("ts", 0) >= since:
+                if isinstance(r, dict) and type(r.get("ts")) in (int, float) and r["ts"] >= since:
                     out.append(r)
     except OSError:
         pass
@@ -779,6 +853,8 @@ def main(argv):
     c = cfg()
     now = time.time()
     dry = "--dry" in argv
+    if not dry:
+        maintain_labels(c.get("label_retention_days", 0), now)
     state = load_json(STATE_FILE)
     if not isinstance(state, dict):
         state = {}

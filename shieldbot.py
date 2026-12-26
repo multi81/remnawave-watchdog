@@ -154,7 +154,7 @@ class Offers:
         self.f.close()
 
 
-ALLOWED = {"block": {"b1", "b24", "b1a", "on2", "no"}, "attack": {"b1", "b24", "b1a", "on2", "na", "no"},
+ALLOWED = {"block": {"b1", "b24", "on2", "no"}, "attack": {"b1", "b24", "on2", "na", "no"},
            "unblock": {"ua", "no"}, "confirm": {"y", "no"}}
 
 
@@ -171,8 +171,6 @@ def keyboard(oid, kind, host="", n_ips=0, n_clients=0):
         rows.append([{"text": ("🛡 Заблокировать %s на 1 ч" % what).replace("  ", " "), "callback_data": "sh:%s:b1" % oid},
                      {"text": "🛡 На сутки", "callback_data": "sh:%s:b24" % oid}])
     rows.append([{"text": "🛡 Включить щит на 2 ч", "callback_data": "sh:%s:on2" % oid}])
-    if n_clients:
-        rows.append([{"text": "⚠️ Всех на 1 ч, и наших клиентов (%d)" % n_clients, "callback_data": "sh:%s:b1a" % oid}])
     if kind == "attack":
         rows.append([{"text": "Это не атака (поднять порог)", "callback_data": "sh:%s:na" % oid}])
     rows.append([{"text": "Не трогать", "callback_data": "sh:%s:no" % oid}])
@@ -210,6 +208,9 @@ def send_incident(host, kind, ips, text, tg=tg_call, chat=None, offers_path=OFFE
             return oid
         with Offers(offers_path) as d:   # не вышло (сообщение удалено и т.п.) — новое
             d.pop(oid, None)
+            old = d.get(prev.get("oid"))
+            if old and not old.get("used"):
+                old.update(used=True, act="replaced", used_at=int(now))
     oid = send_offer(host, kind, ips, text, tg=tg, chat=chat, offers_path=offers_path, now=now, clients=clients,
                      extra={"peak": peak or {}})
     if oid:
@@ -236,8 +237,21 @@ def send_offer(host, kind, ips, text, tg=tg_call, chat=None, offers_path=OFFERS_
 # ---------- выполнение на сервере ----------
 def hosts():
     try:
-        return {h["name"]: h for h in json.load(open(os.path.join(ETC, "ddos.json"), encoding="utf-8"))["hosts"]}
-    except (OSError, ValueError, KeyError):
+        with open(os.path.join(ETC, "ddos.json"), encoding="utf-8") as f:
+            entries = json.load(f)["hosts"]
+        if not isinstance(entries, list) or not entries:
+            return {}
+        result, names = {}, set()
+        for h in entries:
+            if not isinstance(h, dict) or not isinstance(h.get("host"), str) or not h["host"].strip():
+                return {}
+            name = h.get("name")
+            if not isinstance(name, str) or not name.strip() or name.strip() != name or name.casefold() in names:
+                return {}
+            result[name] = h
+            names.add(name.casefold())
+        return result
+    except (OSError, ValueError, KeyError, TypeError):
         return {}
 
 
@@ -262,20 +276,28 @@ def lookup_clients(ips, hs=None, run=None):
     out, th, lock, answered = {}, [], threading.Lock(), []
 
     def ask(name):
-        r = run(name, ["clients"] + list(ips), hs)
-        if (r or {}).get("ok"):
-            answered.append(name)
-        for a, v in ((r or {}).get("clients") or {}).items() if (r or {}).get("ok") else []:
+        try:
+            r = run(name, ["clients"] + list(ips), hs)
+            data = r.get("clients")
+            if r.get("ok") is not True or r.get("coverage") != "ok" or not isinstance(data, dict):
+                return
             with lock:
-                if a not in out or v.get("last", 0) > out[a].get("last", 0):
-                    out[a] = dict(v, node=name)
+                for a, v in data.items():
+                    if a not in ips or not isinstance(v, dict) or type(v.get("last")) is not int:
+                        return
+                    if a not in out or v["last"] > out[a]["last"]:
+                        out[a] = dict(v, node=name)
+                answered.append(name)
+        except Exception:
+            return
+    deadline = time.monotonic() + 70
     for name in hs:
-        t = threading.Thread(target=ask, args=(name,))
+        t = threading.Thread(target=ask, args=(name,), daemon=True)
         t.start()
         th.append(t)
     for t in th:
-        t.join(70)
-    return out if answered else None   # None — никто не ответил, сверки нет
+        t.join(max(0, deadline - time.monotonic()))
+    return out if hs and set(answered) == set(hs) else None
 
 
 def result_text(host, act, res, now):
@@ -339,14 +361,16 @@ def execute(offer, act, run=run_ctl):
     if kind == "confirm":
         return execute(dict(offer, kind=offer.get("for_kind", "block")), offer["act"], run)
     if kind == "block":
-        ips = [a for a in offer.get("ips") or [] if a not in (offer.get("clients") or [])]
+        hs = hosts()
+        matches = lookup_clients(offer.get("ips") or [], hs, run) if host in hs else None
+        if matches is None:
+            return {"ok": False, "error": "Нет полной свежей сверки клиентов, блокировка отменена"}
+        ips = [a for a in offer.get("ips") or [] if a not in (offer.get("clients") or []) and a not in matches]
         if not ips:
             return {"ok": False, "error": "чужих адресов нет — все подозрительные наши клиенты"}
-        return run(host, ["block", ACTIONS[act][1]] + ips)
+        return run(host, ["block", ACTIONS[act][1]] + ips, hs)
     if kind == "block_all":
-        if not offer.get("ips"):
-            return {"ok": False, "error": "в предложении нет адресов"}
-        return run(host, ["block", ACTIONS[act][1], "--clients"] + offer["ips"])
+        return {"ok": False, "error": "Блокировка клиентов отключена"}
     if kind == "on":
         return run(host, ["mode", "on", ACTIONS[act][1]])
     if kind == "unblock":
@@ -420,6 +444,12 @@ def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offe
         if parts and parts[0] == "dv":   # кнопки к превышению лимита устройств (devicebot, предлагает devicewatch)
             import devicebot
             return devicebot.handle_cb(cq, parts, chat, tg=tg, now=now, offers_path=offers_path, run=dv_run)
+        if parts and parts[0] == "ev":
+            try:
+                from observe_buttons import handle_event
+                return handle_event(cq, chat, tg, now)
+            except Exception:
+                return "Центр событий недоступен"
         if parts and parts[0] == "tl":   # разметка торрентов (torrentwatch): только запись метки, никаких действий
             try:
                 import torrentwatch
@@ -433,6 +463,7 @@ def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offe
             tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Не понимаю кнопку"})
             return "непонятная кнопка"
         oid, act = parts[1], parts[2]
+        mid = (cq.get("message") or {}).get("message_id")
         with Offers(offers_path) as d:
             o = d.get(oid) if not oid.startswith("_") else None
             bad = ("кнопка не найдена" if not o else
@@ -440,10 +471,11 @@ def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offe
                    "уже выполнено" if o.get("used") else
                    "кнопка устарела (больше 12 часов)" if now - o.get("created", 0) > OFFER_TTL else
                    "эта кнопка не для этого предложения" if act not in ALLOWED.get(o.get("kind"), set()) else "")
+            if not bad and (type(mid) is not int or mid <= 0 or mid != o.get("message_id")):
+                return "кнопка другого сообщения отклонена"
             if not bad:
                 o["used"], o["act_done"], o["used_at"] = True, act, int(now)
                 o = dict(o)
-        mid = (cq.get("message") or {}).get("message_id")
         if bad:
             tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": bad, "show_alert": True})
             if mid:
@@ -458,10 +490,15 @@ def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offe
             if not (noisy & set(o["ips"])) and not attack_now(o["host"]):
                 cid = new_offer(o["host"], "confirm", o["ips"], now=now, offers_path=offers_path, clients=o.get("clients"),
                                 extra={"act": act, "for_kind": o.get("kind"), "peak": o.get("peak") or {}})
-                tg("sendMessage", {"chat_id": chat, "parse_mode": "HTML", "reply_to_message_id": mid,
+                reply = tg("sendMessage", {"chat_id": chat, "parse_mode": "HTML", "reply_to_message_id": mid,
                                    "text": "⏳ <b>%s:</b> предложение от %s МСК — эти адреса сейчас уже не шумят, атаки на сервере нет. "
                                            "Всё равно заблокировать?" % (html.escape(o["host"]), msk(o["created"]).strftime("%H:%M")),
                                    "reply_markup": keyboard(cid, "confirm")})
+                with Offers(offers_path) as d:
+                    if cid in d and (reply or {}).get("ok"):
+                        d[cid]["message_id"] = reply["result"]["message_id"]
+                    else:
+                        d.pop(cid, None)
                 return "кнопка %s %s: перепроверка — уже тихо, спросила подтверждение" % (act, o["host"])
         if act == "na":
             res = raise_threshold(o["host"], o.get("peak") or {}, now)

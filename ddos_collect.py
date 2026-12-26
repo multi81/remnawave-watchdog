@@ -286,14 +286,36 @@ def parse_access(line):
     return (ts, k, user[:64]) if k else None
 
 
+def save_private(path, data):
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".sample-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def client_reader(current):
+    if current is None and os.path.isfile(XRAY_LOG):
+        return Clients(XRAY_LOG, CLIENTS_FILE)
+    return current
+
+
 class Clients:
     """Наши клиенты по журналу Xray: дочитывает новые строки, держит сутки."""
 
     def __init__(self, log=XRAY_LOG, out=CLIENTS_FILE):
         self.log, self.out = log, out
+        self.continuous_since = self.checked = 0
         self.pos, self.ino, self.map, self.dirty = None, None, {}, False
         try:
-            d = json.load(open(out, encoding="utf-8"))
+            with open(out, encoding="utf-8") as source:
+                d = json.load(source)
+            if type(d.get("continuous_since")) is int and type(d.get("checked")) is int:
+                self.continuous_since, self.checked = d["continuous_since"], d["checked"]
             self.map, self.pos, self.ino = d.get("clients", {}), d.get("pos"), d.get("ino")
         except (OSError, ValueError):
             pass
@@ -304,7 +326,11 @@ class Clients:
             st = os.stat(self.log)
         except OSError:
             return False
-        if self.ino != st.st_ino or self.pos is None or self.pos > st.st_size:   # новый файл (ротация) или первый запуск
+        if self.checked > now or now - self.checked > 145:
+            self.continuous_since = 0
+        self.checked = int(now)
+        if self.ino != st.st_ino or self.pos is None or self.pos > st.st_size:
+            self.continuous_since = 0   # новый файл (ротация) или первый запуск
             self.pos = max(st.st_size - LOG_FIRST, 0) if self.ino is None else 0
             self.ino = st.st_ino
         with open(self.log, "rb") as f:
@@ -326,16 +352,17 @@ class Clients:
         if len(self.map) > CLIENTS_MAX:
             for k, _ in sorted(self.map.items(), key=lambda kv: kv[1][0])[:len(self.map) - CLIENTS_MAX]:
                 del self.map[k]
+        if self.pos < st.st_size or len(self.map) >= CLIENTS_MAX:
+            self.continuous_since = 0
+        elif not self.continuous_since:
+            self.continuous_since = int(now)
         self.dirty = self.dirty or bool(old) or len(self.map) != before
         return True
 
     def save(self):
         os.makedirs(os.path.dirname(self.out), exist_ok=True)
-        tmp = self.out + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"clients": self.map, "pos": self.pos, "ino": self.ino}, f, separators=(",", ":"))
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.out)
+        save_private(self.out, {"clients": self.map, "pos": self.pos, "ino": self.ino,
+                                "continuous_since": self.continuous_since, "checked": self.checked})
 
     def push(self):
         """В набор щита — только когда список изменился (одной транзакцией nft)."""
@@ -442,19 +469,22 @@ def main():
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     samples, prev, failed, failed_at, docker, sh, bk = [], None, [], 0.0, (None, None), None, None
     prev_proto = {}
-    cl = Clients() if os.path.exists(XRAY_LOG) else None
+    cl = None
     while True:
         t0 = time.time()
         if t0 - failed_at >= FAILED_EVERY:
+            cl = client_reader(cl)
+            complete = False
             if cl:
                 try:
                     if cl.read(t0):
+                        complete = True
                         cl.save()
                         cl.push()
                 except OSError:
                     pass
             failed, docker, sh, bk, failed_at = failed_units(), containers(), shield(now=t0), backups(), t0
-            if sh is not None and cl:
+            if sh is not None and cl and complete:
                 sh["clients"] = len(cl.map)
             if sh is not None and sh.get("loaded"):
                 sh["proto_pps"] = proto_rates(sh, prev_proto, t0)
@@ -462,6 +492,14 @@ def main():
         nd, ns, (ct, ci) = (netdev(iface) if iface else None), netstat(), cpu_times()
         cur = {"t": time.monotonic(), "nd": nd, "ns": ns, "ct": ct, "ci": ci, "ov": overload(iface) if iface else None}
         m = static_part(iface, failed, docker, sh, bk)
+        # Optional, bounded read of a locally generated route health sample.
+        try:
+            with open("/run/storozh-egress/sample.json", "rb") as f:
+                outbound = json.loads(f.read(4096))
+            if isinstance(outbound, dict):
+                m["egress"] = outbound
+        except (OSError, ValueError, RecursionError):
+            pass
         if prev and prev["nd"] and nd and cur["t"] > prev["t"]:
             dt = cur["t"] - prev["t"]
             m["rx_bps"] = int(max(nd["rx_b"] - prev["nd"]["rx_b"], 0) * 8 / dt)
@@ -480,11 +518,7 @@ def main():
                 m["cpu_pct"] = round(100.0 * (1 - (ci - prev["ci"]) / (ct - prev["ct"])), 1)
             m["ts"] = int(t0)
             samples = (samples + [m])[-KEEP:]
-            tmp = OUT + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump({"v": VERSION, "now": int(t0), "step": STEP, "samples": samples}, f, separators=(",", ":"))
-            os.chmod(tmp, 0o644)
-            os.replace(tmp, OUT)
+            save_private(OUT, {"v": VERSION, "now": int(t0), "step": STEP, "samples": samples})
         prev = cur
         time.sleep(max(STEP - (time.time() - t0), 1))
 

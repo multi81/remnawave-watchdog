@@ -36,6 +36,11 @@ BASH = shutil.which("bash")
 
 def bash(script, env=None):
     e = dict(os.environ, **(env or {}))
+    # Git Bash prefixes /usr/bin when it starts. Put the test doubles first inside Bash.
+    if env and "PATH" in env:
+        e["TEST_BIN"] = env["PATH"].split(os.pathsep)[0]
+        script = ('if command -v cygpath >/dev/null; then TEST_BIN=$(cygpath -u "$TEST_BIN"); fi\n'
+                  'export PATH="$TEST_BIN:$PATH"\n' + script)
     return subprocess.run([BASH, "-c", script], capture_output=True, text=True, encoding="utf-8", env=e)
 
 
@@ -101,7 +106,7 @@ if BASH:
         def unit(asuser, d="/var/www/test/site", stat_out="0 drwxr-xr-x"):
             r = bash(f'set -euo pipefail\nWUSER=node-witness; APP=/opt/node-witness; UNIT="{wp}/u.service"\n'
                      f'dir="{d}"; out="{d}/fw-abc.json"; asuser={asuser}\n{frag}\ncat "$UNIT"',
-                     env={"PATH": f"{wp}/bin:" + os.environ.get("PATH", ""), "STAT_OUT": stat_out})
+                     env={"PATH": f"{wp}/bin" + os.pathsep + os.environ.get("PATH", ""), "STAT_OUT": stat_out})
             return r.returncode, r.stdout
 
         rc1, u1 = unit(1)
@@ -156,7 +161,7 @@ if BASH:
             if os.path.exists(log):
                 os.remove(log)
             r = bash(f'set -euo pipefail\nWUSER=node-witness\n{fn}\nacl_off "{wp}/site"; echo DONE',
-                     env={"PATH": f"{wp}/bin:" + os.environ.get("PATH", ""), "ACL": f"{wp}/acl", "LOG": f"{wp}/log",
+                     env={"PATH": f"{wp}/bin" + os.pathsep + os.environ.get("PATH", ""), "ACL": f"{wp}/acl", "LOG": f"{wp}/log",
                           "MASK_AFTER": mask_after})
             calls = open(log, encoding="utf-8").read().split("\n") if os.path.exists(log) else []
             return r.returncode == 0 and "DONE" in r.stdout, [c.split(" -- ")[0] for c in calls if c]
@@ -174,7 +179,7 @@ if BASH:
         check("A4 mask после снятия не равна правам группы — -b не делается (иначе группа получила бы больше)",
               okr and calls == ["-x u:node-witness"])
         r = bash(f'set -euo pipefail\nWUSER=node-witness\n{fn}\nacl_off ""; acl_off "{wp}/нет-папки"; echo DONE',
-                 env={"PATH": f"{wp}/bin:" + os.environ.get("PATH", ""), "ACL": f"{wp}/acl", "LOG": f"{wp}/log"})
+                 env={"PATH": f"{wp}/bin" + os.pathsep + os.environ.get("PATH", ""), "ACL": f"{wp}/acl", "LOG": f"{wp}/log"})
         check("A5 пустой путь и нет папки — тихо ничего", r.returncode == 0 and "DONE" in r.stdout)
     finally:
         shutil.rmtree(work, ignore_errors=True)

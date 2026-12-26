@@ -466,7 +466,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(tf, "w") as f:
         f.write("")
     try:
-        pa.Panel(tf)._token()
+        pa.Panel(tf, strict_perms=False)._token()
         check("пустой токен — отказ", False)
     except pa.Refuse as e:
         check("пустой токен — отказ без значения", "нет токена" in str(e))
@@ -644,7 +644,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("числа из ответа — только числа (без разметки)", "<b>" not in t_ and "<i>" not in t_)
 
     # кнопки щита работают по-прежнему
-    sid = sb.new_offer("ru-x", "unblock", [], now=NOW, offers_path=op)
+    sid = sb.new_offer("ru-x", "unblock", [], now=NOW, offers_path=op, extra={"message_id": 501})
     r = tap("sh:%s:no" % sid, tg=tg, offers_path=op, now=NOW + 5, run=lambda *a, **k: {"ok": True})
     check("щит: «sh:…» разбирается как раньше", r and "no" in r)
     r = tap("sh:%s:p" % oid5, tg=tg, offers_path=op, now=NOW + 5)

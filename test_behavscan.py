@@ -105,6 +105,10 @@ f = nw.tune_flags({"cc": "cubic", "qdisc": "fq_codel", "conntrack_max": 8192, "m
 check("T2 слетевший профиль — четыре пометки", f == ["TCP cubic, не BBR", "очередь fq_codel, не fq", "MPTCP включён",
                                                     "таблица соединений 8192"])
 check("T2b cake тоже годится", nw.tune_flags({"cc": "bbr", "qdisc": "cake", "conntrack_max": 100000, "mptcp": 0}) == [])
+for ct in (65535, 65536, 80000, 99999, 100000, 262144):
+    check(f"T2c conntrack {ct}", bool(nw.tune_flags({"conntrack_max": ct})) == (ct < 100000))
+for ct in (None, True, "100000"):
+    check(f"T2d unknown {ct}", not nw.tune_flags({"conntrack_max": ct}))
 check("T3 старый маячок без профиля — молчим", nw.tune_flags(None) == [])
 node = {"data": {"ts": NOW, "disk_pct": 10, "mem_avail_mb": 900, "ufw": "active", "tune": {"cc": "cubic"}}, "ok_ts": NOW}
 check("T4 пометка в отчёте о сервере", nw.node_flags(node, NOW) == ["TCP cubic, не BBR"])

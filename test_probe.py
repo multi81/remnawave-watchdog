@@ -1005,7 +1005,7 @@ ports = [sv.server_address[1] for sv in servers]
 dead = socket.socket()
 dead.bind(("127.0.0.1", 0))
 dead_port = dead.getsockname()[1]
-dead.close()
+# Keep the port bound but not listening. Other test servers cannot reuse it.
 check(nw.socks_open(ports[2], "127.0.0.1", ports[0], timeout=3) is True, "V20 порт с приветствием (как SSH) — открыт")
 check(nw.socks_open(ports[2], "127.0.0.1", ports[1], timeout=3) is True, "V21 порт, отвечающий только на запрос, — открыт")
 check(nw.socks_open(ports[2], "127.0.0.1", dead_port, timeout=3) is False, "V22 закрытый порт — закрыт, хотя прокси и сказал «соединено»")
@@ -1735,8 +1735,12 @@ r = netprobe.series("localhost", p_page, 5, gap=0)
 check(r["addr"] == "127.0.0.1" and (r["n"], r["ok"], r["fail"], r["refused"]) == (5, 5, 0, 0) and r["ms"] is not None
       and r["t1"] >= r["t0"] and r["mss"] is None,
       "ZL1 серия соединений: сколько прошло, сколько нет, время")
-r = netprobe.series("127.0.0.1", dead_port, 20, gap=0)
-check((r["n"], r["ok"], r["refused"]) == (6, 0, 6) and netprobe.series("no-such-name.invalid", 443, 3)["addr"] is None,
+from unittest.mock import patch
+# Exercise real loopback refusal separately from DNS. Windows can take >2s per refusal.
+r = netprobe.series("127.0.0.1", dead_port, 20, gap=0, timeout=6)
+with patch.object(netprobe, "resolve", return_value=(None, "fail")):
+    unresolved_series = netprobe.series("no-such-name.invalid", 443, 3)
+check((r["n"], r["ok"], r["refused"]) == (6, 0, 6) and unresolved_series["addr"] is None,
       "ZL2 не прошло ни одно из шести — серия обрывается: сервер недоступен целиком, это не «частичные потери»")
 MARK = netprobe.series("127.0.0.1", p_page, 1, mss=1213, gap=0)["mss"] == 1213  # умеет ли система ставить метку
 check(netprobe.series("127.0.0.1", p_page, 2, mss=1213, gap=0)["mss"] == (1213 if MARK else None)
@@ -1768,6 +1772,7 @@ check(h["v"] == vantage_agent.VERSION and h["ports"] == [p_page, p_silent] and (
       and blockwatch.agent_get(A2, f"/series?host=localhost&port={p_page}&n=999&mss=9999")["mss"] == (1260 if MARK else None)
       and blockwatch.agent_get(A2, f"/series?host=localhost&port={dead_port}") is None,
       "ZL6 агент: серия соединений по запросу; число и метка — в своих пределах; чужой порт — отказ")
+dead.close()
 agent2.cfg["services"] = ["localhost"]
 sv = blockwatch.agent_get(A2, "/services", 60)
 check(sv and set(sv["services"]) == {"localhost"} and sv["services"]["localhost"].get("verdict")

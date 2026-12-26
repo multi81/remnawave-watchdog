@@ -57,7 +57,7 @@ sent = []
 
 def ctl_ok(h, args):
     sent.append((h, args))
-    return {"ok": True, "clients": {}, "known": 0}
+    return {"ok": True, "coverage": "ok", "clients": {}, "known": 0}
 
 
 addrs = ["37.0.113.%d" % i for i in range(1, 121)]
@@ -69,7 +69,7 @@ check("Н4-2 кусок из 50 адресов щит по ssh принимае�
 
 
 def ctl_one_bad(h, args):
-    return {"ok": True, "clients": {"37.0.113.5": {}}} if h == "node-k" else {"ok": False, "error": "недопустимые символы"}
+    return {"ok": True, "coverage": "ok", "clients": {"37.0.113.5": {}}} if h == "node-k" else {"ok": False, "error": "недопустимые символы"}
 
 
 found, known = bs.clients_via({"node-k": {}, "node-j": {}}, ctl_one_bad)(addrs[:10])
@@ -297,7 +297,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def ctl(h, args, inp=None):
         if args == ["scanners-load"]:
             return {"ok": True, "v4": 3, "refused_total": 3} if h == "node-k" else {"ok": False, "error": "<b>нет</b> & связи"}
-        return {"ok": True, "clients": {}}
+        return {"ok": True, "coverage": "ok", "clients": {}}
     sm = sl.run([], fetcher=lambda n: "37.0.113.0/24\n", run_ctl=ctl, hosts={"node-k": {"host": "198.51.100.1"},
                 "node-j": {"host": "198.51.100.2"}}, send=msgs.append, now=NOW, base=tmp)
     check("Н14-3 отвергнутое щитом видно в сводке", sm["hosts"]["node-k"] == "ok, отвергнуто 3"
@@ -439,7 +439,7 @@ calls = {}
 
 def ctl_dead(h, args):
     calls[h] = calls.get(h, 0) + 1
-    return None if h == "dead" else {"ok": True, "clients": {}}
+    return None if h == "dead" else {"ok": True, "coverage": "ok", "clients": {}}
 
 
 found, known = bs.clients_via({"dead": {}, "ok1": {}}, ctl_dead)(["77.18.%d.%d" % (i // 250, i % 250) for i in range(1000)])
@@ -542,13 +542,16 @@ with tempfile.TemporaryDirectory() as tmp:
     loads9, msgs9 = [], []
     sm = sl.run([], fetcher=lambda n: "77.18.5.0/24\n" if n == "skipa" else "37.0.113.0/24\n",
                 run_ctl=lambda h, a, inp=None: loads9.append(inp) or ({"ok": False, "error": "x"} if h == "node-j"
-                                                                    else {"ok": True, "clients": {}}),
+                                                                    else {"ok": True, "coverage": "ok", "clients": {}}),
                 hosts={"node-k": {"host": "nl1.example.net"}, "node-j": {"host": "dead.example.net"}}, send=msgs9.append, now=NOW,
                 base=tmp, resolve=resolve)
-    check("П9-4 run: нода по имени вырезана из списка, «имён не разрешилось» в summary и сообщении",
-          sm["unresolved"] == 2 and "77.18.5.0/24" not in loads9[0] and "77.18.5.128/25" in loads9[0]
-          and "77.18.5.1/32" not in loads9[0] and "77.18.5.2/32" in loads9[0]
+    check("П9-4 неполное разрешение останавливает доставку и даёт предупреждение",
+          sm["unresolved"] == 2 and sm["sent"] is False and not loads9
           and len(msgs9) == 1 and "не разрешилось: 2" in msgs9[0])
+    original_hosts = {"node-k": {"host": "nl1.example.net"}, "node-j": {"host": "dead.example.net"}}
+    single = sl.run(["--dry"], hosts={"node-k":original_hosts["node-k"]}, roster=original_hosts,
+                    fetcher=lambda n: "37.0.113.0/24\n", now=NOW, base=tmp, resolve=resolve)
+    check("single recipient keeps full exclusions", single["unresolved"] == 2)
 
 # ---------------- П10: рост — порог, семейство с нуля, --accept ----------------
 small = "".join("5.5.%d.0/24\n" % i for i in range(10))   # ~2,5 тыс. адресов, как skipa
@@ -578,12 +581,12 @@ with tempfile.TemporaryDirectory() as tmp:
     sm = sl.run([], fetcher=lambda n: grown if n == "skipa" else small, run_ctl=ctl10, hosts={}, send=None, now=NOW, base=tmp)
     check("П10-8 без --accept: прошлая копия осталась", any("skipa: резко вырос" in x for x in sm["notes"])
           and open(os.path.join(tmp, "skipa.list"), encoding="utf-8").read() == small)
-    sm = sl.run(["--accept", "skipa", "--accept", "нет_такого"], fetcher=lambda n: grown if n == "skipa" else small,
+    sm = sl.run(["--accept", "skipa:" + sl.digest(grown)], fetcher=lambda n: grown if n == "skipa" else small,
                 run_ctl=ctl10, hosts={}, send=None, now=NOW, base=tmp)
-    check("П10-9 --accept skipa: новая копия принята и сохранена; неизвестное имя — заметка",
+    check("П10-9 --accept skipa: новая копия принята и сохранена по хешу",
           not any("резко вырос" in x for x in sm["notes"]) and sm["per_list"]["skipa"] == 12
           and open(os.path.join(tmp, "skipa.list"), encoding="utf-8").read() == grown
-          and any("--accept нет_такого: такого списка нет" in x for x in sm["notes"]))
+          and not sm["notes"])
 
 # ================= Р1–Р9: щиты параллельно, IPv6 /64, двойной счёт суток, повреждённый state, --accept ====
 import threading  # noqa: E402
@@ -601,7 +604,7 @@ def ctl_par(h, args):
         gate.wait()   # оба щита должны оказаться здесь одновременно — иначе BrokenBarrierError через 5 с
     if h == "bad" and len(order[h]) == 2:
         return {"ok": False, "error": "нет связи"}
-    return {"ok": True, "clients": {args[1]: {}}}
+    return {"ok": True, "coverage": "ok", "clients": {args[1]: {}}}
 
 
 r_addrs = ["45.20.%d.%d" % (i // 250, i % 250) for i in range(120)]
@@ -660,6 +663,8 @@ bs.step(st, near, own6, NOW, lk)
 l1, _ = bs.step(st, near, own6, NOW + DAY, lk)
 check("Р4-4 /64 с нашим сервером или с DNS из NEVER_LIST (/128) — не вносим", l1 == [] and st["ips"] == {})
 shield_cl = {shield_ctl.block_key("2a01:4f8:1:2::77"): [NOW, "u7", 3]}
+real_json = shield_ctl.load_json
+shield_ctl.load_json = lambda path, default: {"clients": shield_cl}
 real_load_clients = shield_ctl.load_clients
 shield_ctl.load_clients = lambda path=None: shield_cl
 try:
@@ -667,11 +672,15 @@ try:
     st = {}
     v6b = kn(("A", [["2a01:4f8:1:2::77", 1, 2, 1], ["2a01:4f8:1:3::1", 1, 1, 1]]),
              ("B", [["2a01:4f8:1:2::78", 1, 1, 1], ["2a01:4f8:1:3::2", 1, 1, 1]]))
-    via = bs.clients_via({"node-k": {}}, lambda h, a: shield_ctl.cmd_clients(a[1:]))
+    partial = bs.clients_via({"node-k": {}}, lambda h, a: shield_ctl.cmd_clients(a[1:]))
+    found_partial, known_partial = partial(["2a01:4f8:1:2::"])
+    check("partial clients are protected", not known_partial and "2a01:4f8:1:2::" in found_partial)
+    via = bs.clients_via({"node-k": {}}, lambda h, a: dict(shield_ctl.cmd_clients(a[1:]), coverage="ok"))
     bs.step(st, v6b, own, NOW, info_all(), clients_of=via)
     l2, _ = bs.step(st, v6b, own, NOW + DAY, info_all(), clients_of=via)
 finally:
     shield_ctl.load_clients = real_load_clients
+    shield_ctl.load_json = real_json
 check("Р4-5 щит узнаёт клиента по адресу сети /64 (shield_ctl сам приводит к /64)", list(ans["clients"]) == ["2a01:4f8:1:2::"])
 check("Р4-6 клиент по /64 не вносится, его адреса в state нет; соседняя /64 — вносится", l2 == ["2a01:4f8:1:3::"]
       and "2a01:4f8:1:2" not in json.dumps(st))
@@ -774,7 +783,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for n in sl.LISTS:
         open(os.path.join(tmp, n + ".list"), "w", encoding="utf-8").write(big_prev)
     ctl9 = lambda h, a, inp=None: {"ok": True, "clients": {}}  # noqa: E731
-    sm = sl.run(["--accept", "skipa"], fetcher=lambda n: shrunk if n == "skipa" else big_prev, run_ctl=ctl9, hosts={},
+    sl.run([], fetcher=lambda n: shrunk if n == "skipa" else big_prev, run_ctl=ctl9, hosts={},
+           send=None, now=NOW, base=tmp)
+    sm = sl.run(["--accept", "skipa:" + sl.digest(shrunk)], fetcher=None, run_ctl=ctl9, hosts={},
                 send=None, now=NOW, base=tmp)
     check("Р9-3 run --accept: уменьшенная копия сохранена «прошлой»", sm["notes"] == [] and sm["per_list"]["skipa"] == 50
           and open(os.path.join(tmp, "skipa.list"), encoding="utf-8").read() == shrunk)

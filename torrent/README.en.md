@@ -5,7 +5,7 @@ Off by default. Reads /var/log/remnanode/access.log locally with numeric Xray em
 
 ## Before enabling
 
-Requires an existing probe, Telegram, Shield callback service, scanlists and node beacon. Configure read-only panel_users.json for names and buttons. Otherwise IDs may appear. Restrict access to the beacon, chat and local state. The torrent section contains counters and weekly per-node pseudonyms. Watchdog can associate them with accounts. Set a retention policy for /var/lib/channel-watch/torrent_labels.jsonl, which has no automatic expiry.
+Requires an existing probe, Telegram, Shield callback service, scanlists and node beacon. Configure read-only panel_users.json for names and buttons. Otherwise IDs may appear. Restrict access to the beacon, chat and local state. The torrent section contains counters and weekly per-node pseudonyms. Watchdog can associate them with accounts. On Linux the service checks the owner of /var/lib/channel-watch/torrent_labels.jsonl and sets mode 0600. It rejects links. Set `label_retention_days` in torrent.json to 7–3650 days for automatic cleanup on non-dry runs. The default 0 preserves all labels. Back up the file before enabling expiry.
 
 Back up affected scripts, configuration, keys and units privately. Review local changes first. Run Bash as root from the release root on each host. This example adds one new node. Replace edge1 throughout. The first word of the node name, lowercased, must be unique and contain 1–16 ASCII letters or digits.
 

@@ -370,8 +370,12 @@ def clients_via(hs, run_ctl):
                     r = run_ctl(h, ["clients"] + addrs[i:i + CLIENTS_CHUNK])
                     if not isinstance(r, dict) or r.get("ok") is not True:
                         return   # щит отказал или молчит — это не «клиентов нет»
+                    if type(r.get("clients")) is not dict:
+                        return
                     with lock:
-                        found.update((r.get("clients") or {}).keys())
+                        found.update(r["clients"])
+                    if r.get("coverage") != "ok":
+                        return
                 with lock:
                     done.add(h)
             except Exception:

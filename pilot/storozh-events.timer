@@ -1,0 +1,10 @@
+[Unit]
+Description=Storozh event observation every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

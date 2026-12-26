@@ -171,6 +171,8 @@ HS = {"DE7": {"host": "198.51.100.107"}, "NL1": {"host": "198.51.100.47"}, "NM":
 
 
 def fake_dns(h, p):
+    if h == "node.example":
+        return [(2, 1, 6, "", ("192.0.2.10", 0))]
     if h == "shield.example":
         return [(2, 1, 6, "", ("198.51.100.99", 0))]
     raise OSError("нет такого")
@@ -206,8 +208,16 @@ with tempfile.TemporaryDirectory() as tmp:
             return {"ok": True, "n": len(inp.splitlines()), "applied": True, "refused_total": 0,
                     "unblocked": ["198.51.100.107"] if h == "DE7" else []}
         return {"ok": True, "clients": {}}
-    sm = sl.run([], fetcher=lambda n: "192.0.2.0/24\n" if n == "skipa" else "37.0.113.0/24\n", run_ctl=ctl,
-                hosts={k: v for k, v in HS.items() if k != "NM"}, send=None, now=1000, base=tmp, resolve=no_dns,
+    roster={k: v for k,v in HS.items() if k != "NM"}
+    accepted=[str(x) for x in sl.sync_networks(roster.values(),["203.0.113.50"],no_dns)]
+    for consent in [None, ["192.0.2.1/32"]]:
+        with tempfile.TemporaryDirectory() as td:
+            sl.run([], fetcher=lambda n:"37.0.113.0/24\n", run_ctl=ctl,
+                   hosts=roster, send=None, now=999, base=td, resolve=fake_dns,
+                   self_addrs=["203.0.113.50"], approved_sync=consent)
+            check("trust changes require exact independent approval", not syncs)
+    sm = sl.run([], approved_sync=accepted, fetcher=lambda n: "192.0.2.0/24\n" if n == "skipa" else "37.0.113.0/24\n", run_ctl=ctl,
+                hosts={k: v for k, v in HS.items() if k != "NM"}, send=None, now=1000, base=tmp, resolve=fake_dns,
                 self_addrs=["203.0.113.50"])
     body = set((syncs.get("DE7") or "").splitlines())
     check("A20 run: в allow-sync нет нод и точек (192.0.2.10, 192.0.2.20), есть ваши адреса, ddos.json и свой адрес",

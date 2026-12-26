@@ -19,6 +19,16 @@ It looks at your VPN the way a client inside Russia sees it and tells you in Tel
 
 </div>
 
+## Upgrade notes
+
+* [Node preflight](preflight/README.md) checks resources and recommends a profile without changing services.
+* Collector snapshots now use owner-only files. Check any custom readers. Collection picks up an Xray log created after startup.
+* Telegram checks client coverage again before an address block. Missing, legacy or incomplete data on any configured Shield host prevents the block. Continuous logging for 24 hours is required after startup or rotation. Hosts without Xray logs cannot confirm coverage. Old buttons that include known clients are rejected.
+* Scanner list delivery and client coverage are reported separately. An incomplete map can still contain useful matches.
+
+
+[M3.5 · Local DNS diagnostics (Russian)](DNS.md) — on-demand checks of DNS answers, DNSSEC, latency and Unbound counters.
+
 ---
 
 Regular monitoring tells you "the server is up". That is no comfort to a client whose ISP is throttling the connection
@@ -43,6 +53,28 @@ After a provider moves a server, DNS can point to its new address while the coll
 > **A DNS change never grants Shield privileges.** Start with alerts on a single node. Compare the callback report against your inventory before changing trust.
 
 [Setup guide](address/README.en.md) · [Recovery](address/README.en.md#rollback) · [Tests](address/README.en.md#tests)
+
+## M3.3 · [Security event center](EVENTS.md)
+
+Local incident cards, observation history, operator decisions and offline notification previews. No automatic blocking.
+
+## M3.4 · [Observation pilot](PILOT.md)
+
+Opt-in single-node observation with Remnawave tag lookup, an owner digest and review buttons. No automatic blocking.
+
+## Doctor · read-only diagnostics
+
+Compare a private snapshot with the registry. Check service status, stale metrics, subscription drift, certificate dates and file permissions. No automated fixes. [Run Doctor](DOCTOR.en.md)
+
+M3.1 · [Read-only security audit](SECURITY-AUDIT.md) with `python3 -B storozh.py doctor --local --security`.
+
+M3.2 · [Client address checks and threat analysis](THREATS.md). Offline report covering source lists, external probes, DDoS, Shield and VPN activity. Pass `--access-log` for local analysis of authenticated Xray requests. Observation only.
+
+M3.2.1 · [Isolation review](ISOLATION.md). Local routing rule review, service policy comparison and a five-minute activity timeline.
+
+## Server inventory · local preview
+
+Compare metrics, beacons, DNS polling and Shield trust by name and explicit tag. The registry gives each server a persistent UUID. It never grants access or applies a change. [Offline walkthrough and result codes](INVENTORY.en.md)
 
 ## 🔎 Torrent Watch · optional
 
@@ -196,8 +228,9 @@ layered checks comes from [rkn-block-checker](https://github.com/MayersScott/rkn
   | `antiscanner_sngvy` ([sngvy/AntiScanner](https://github.com/sngvy/AntiScanner)) | scanners and subscription harvesters |
   | `scanners-extra.txt` | your own additions |
   | `behavior` (our own, `behavscan.py`) | who knocked on closed ports of your servers — scanners that aren't in anyone else's lists |
-- Each list is validated: downloaded, parsed, didn't shrink sharply; otherwise the previous copy is used and you get a
-  message.
+- If a source grows or shrinks sharply, the previous copy remains in use. The alert includes a full SHA-256, network changes and overlaps with known addresses and exclusions.
+- Review the saved candidate using `python3 /opt/channel-watch/scanlists.py --dry --accept NAME:SHA256`. Use the exact name and hash from the alert. To apply, remove `--dry`. Approval uses the saved source and existing copies of the other feeds. It does not download replacements.
+- Approval expires after 24 hours. A changed candidate, changed baseline, missing file or old name-only command is rejected. Do not combine approval with `--only`. The last replaced source is kept at `/var/lib/channel-watch/scanners/NAME.list.before`. Check the status per server after distribution. Approval does not switch the filtering mode.
 - By default hits are **only counted**; dropping is enabled by a separate command once you are sure none of your
   clients are on the list. Your own addresses and servers are always removed from the list.
 
@@ -214,6 +247,12 @@ layered checks comes from [rkn-block-checker](https://github.com/MayersScott/rkn
 </details>
 
 ## 🆕 What's new
+
+**Unreleased · M3** — Read-only Doctor with text and JSON reports. Subscription sync remains a proposal.
+
+**Unreleased · M2** — Offline server inventory, conflict reports and address proposals with stable IDs.
+
+**Unreleased · M1** — Scanner approvals now require a saved candidate and its SHA-256. Review any scripts that previously used a name alone. Optional label retention and a Linux test workflow are included.
 
 <details open>
 <summary><b>🔎 20 Dec 2026 — Torrent Watch</b></summary>
@@ -355,10 +394,7 @@ every connection has an overall deadline.
 
 </details>
 
-- 🛡 **Shield, allow-sync:** once a day the watchdog sends the shields its own addresses — your addresses
-  (`owner.txt`), the `ddos.json` servers and its own external address; networks no wider than /24 and /64. The shield
-  keeps them separately (`allow-sync.txt`), honors them everywhere allow applies, and lifts blocks from addresses that
-  have become trusted. An old shield doesn't know the command — there is a note in the report.
+- **Trusted addresses.** Daily scanner updates leave the existing trust list untouched. Verify access rules separately after an IP change.
 - 🗄 **A read-only role for the panel database** (`panel_ro_role.sql`): `SELECT` on five tables, read-only
   transactions. `watch-user-info` switches to it automatically when it exists; otherwise it works as before.
 - 🧱 **systemd sandbox for an already running watchdog** (`sandbox_dropins.sh`): the same settings `install.sh` writes,
@@ -516,7 +552,7 @@ observe mode; `install_ddos.sh add` won't silently trust a changed server key (`
 <summary><b>📋 Third-party scanner lists (<code>scanlists.py</code>):</b></summary>
 
 if a list grows more than 1.5× (by networks or addresses), the
-previous copy is used and you get a message with the command to accept it (`scanlists.py --accept NAME`); an overall
+previous copy is used and you get a message with the command to accept it (`scanlists.py --accept NAME:SHA256`); an overall
 size limit on the result (IPv4 and IPv6); IPv6 wider than /32 is rejected; merged ranges wider than /16 are split
 rather than silently rejected by the shield; how many networks the shield didn't accept is shown in the message;
 exclusions (`scanners-exclude.txt`) of any width. If the result wasn't distributed, you find out (previously — only
@@ -840,6 +876,10 @@ Node network profile (BBR, fq, connection table, MPTCP off) — optional, in the
 ```bash
 sudo bash node_tune.sh       # or --check: only show what differs
 ```
+
+Check mode accepts fq and CAKE. Exit code 0 means the BBR, queue, MPTCP and Conntrack checks passed.
+Code 4 reports drift and code 5 reports incomplete observations without detected drift. Use root for full
+coverage. Automation should handle both codes. Check mode leaves settings unchanged.
 
 The connection table is at least 100000; if the server had more (set by hand, the kernel default, or in the earliest
 "before" backup in `/root/node-tune-backup/`), the larger value stays. Exit codes: 0 — everything applied; 1 — root
@@ -1188,10 +1228,10 @@ sent there.
 
 The mTLS tests require OpenSSL and local loopback access.
 
-No external network and no root needed, on any machine with Python 3.10+:
+Run from a Git checkout with Python 3.10+, Git and Bash. The runner checks file patterns, Bash syntax and each test exit code in a temporary copy. Use `--files-only` for preflight checks. The pattern check cannot replace manual review.
 
 ```bash
-for t in test_*.py; do python3 $t | tail -1; done
+python3 -B tools/check_release.py
 ```
 
 ## 📄 License

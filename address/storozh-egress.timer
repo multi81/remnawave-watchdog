@@ -1,0 +1,10 @@
+[Unit]
+Description=Storozh outbound IP monitor
+
+[Timer]
+OnActiveSec=12s
+OnUnitActiveSec=60s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target
