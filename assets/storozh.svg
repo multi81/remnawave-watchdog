@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="270" viewBox="0 0 1200 270" role="img" aria-labelledby="title description">
+  <title id="title">Сторож · Remnawave Watchdog</title>
+  <desc id="description">Бирюзовая сова на щите. Над ночными горами светит маяк, огни на вершинах соединены линией.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".35">
+      <stop stop-color="#081322"/><stop offset=".54" stop-color="#0b1c34"/><stop offset="1" stop-color="#163554"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#77fff0" stop-opacity=".75"/><stop offset="1" stop-color="#25c8d3" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="beam">
+      <stop stop-color="#46e9f4" stop-opacity="0"/><stop offset="1" stop-color="#72fff2" stop-opacity=".56"/>
+    </linearGradient>
+    <linearGradient id="shield" x2=".8" y2="1">
+      <stop stop-color="#a8fff0"/><stop offset=".48" stop-color="#4ce9d2"/><stop offset="1" stop-color="#28b3cf"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1200" height="270" rx="22"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M0 0h1200v270H0z"/>
+    <ellipse cx="997" cy="197" rx="435" ry="206" fill="url(#glow)" opacity=".55"/>
+    <g fill="#b9e8ff">
+      <circle cx="697" cy="45" r="1.5"/><circle cx="781" cy="83" r="1"/>
+      <circle cx="866" cy="26" r="1.7"/><circle cx="1139" cy="81" r="1.7"/>
+      <circle cx="1025" cy="19" r="1"/><circle cx="1193" cy="49" r="1"/>
+      <circle cx="932" cy="75" r="1"/><circle cx="1096" cy="115" r="1"/>
+      <circle cx="789" cy="25" r="1"/><circle cx="621" cy="97" r="1.4"/>
+      <circle cx="732" cy="116" r="1"/><circle cx="659" cy="149" r="1"/>
+      <path d="M835 52l1.5 5.5L842 59l-5.5 1.5L835 66l-1.5-5.5L828 59l5.5-1.5zM1102 24l1 4 4 1-4 1-1 4-1-4-4-1 4-1z"/>
+    </g>
+    <path d="M596 203l100-51 28 8 95-55 61 42 39-22 60 41 80-44 17 9 67-36 57 29v146H596z" fill="#204666"/>
+    <path d="M726 159l93-54 61 42-46-17 6 13-27-22-21 17 2-10zM1080 129l63-34 57 29-48-15 4 8-15-10z" fill="#40728a"/>
+    <path d="M520 240l182-68 54 22 107-45 62 32 69-49 57 43 90-36 59 12v119H520z" fill="#15354f"/>
+    <path d="M1001 64L622 4v123l379-57z" fill="url(#beam)"/>
+    <path d="M1001 64l241-45v84l-241-33z" fill="#5af8e3" opacity=".16"/>
+    <circle cx="1001" cy="67" r="60" fill="url(#glow)"/>
+    <g fill="#071729">
+      <path d="M987 79h28l9 84h-46zM982 74h38v6h-38zM983 57l18-13 18 13z"/>
+      <path stroke="#071729" stroke-width="3" d="M1001 44V33m-13 24v18m26-18v18"/>
+      <path d="M989 81h10l-2 72h-16z" fill="#26647a"/>
+      <path d="M991 59h20v14h-20z" fill="#82ffea"/>
+      <path d="M998 59h6v14h-6z" fill="#fff"/><path fill="#94ffec" d="M1003 94h4v8h-4zm0 22h4v8h-4z"/>
+      <path d="M514 270l143-59 32 4 83-42 70 28 63-17 48-37 23 3 19-9 24 6 37 34 39-10 56-46 49 24v121z"/>
+    </g>
+    <path d="M608 247l164-74 70 28 159-134 94 104 56-46 78 45" stroke="#50e5d7" stroke-width="1.6" stroke-dasharray="4 6" opacity=".62" fill="none"/>
+    <g stroke="#48e4cd" fill="#092337" stroke-width="2">
+      <circle cx="772" cy="173" r="6"/><circle cx="842" cy="201" r="5"/>
+      <circle cx="1095" cy="171" r="5"/><circle cx="1151" cy="125" r="6"/>
+    </g>
+    <g transform="translate(60 58)">
+      <path d="M72 2L139 26v43q0 52-67 84Q5 121 5 69V26z" fill="#0d2b3c" stroke="url(#shield)" stroke-width="5"/>
+      <path d="M22 35l50 23 50-23-8 26a26 26 0 0 1-42 30 26 26 0 0 1-42-30z" fill="url(#shield)"/>
+      <g fill="#081b2e"><circle cx="50" cy="74" r="17"/><circle cx="94" cy="74" r="17"/></g>
+      <g fill="#c6fff7"><circle cx="54" cy="73" r="6"/><circle cx="90" cy="73" r="6"/></g>
+      <path d="M64 103l8-6 8 6-8 13z" fill="#a5ffeb"/>
+    </g>
+    <g font-family="DejaVu Sans, Arial, sans-serif">
+      <text x="238" y="146" font-size="92" font-weight="700" letter-spacing="-4" fill="#f3faff">Сторож</text>
+      <text x="244" y="193" font-size="22" font-weight="600" letter-spacing="3.1" fill="#68e9d8">REMNAWAVE WATCHDOG</text>
+    </g>
+  </g>
+</svg>
