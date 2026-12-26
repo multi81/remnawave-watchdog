@@ -15,13 +15,51 @@ SECRET = re.compile(
     rb"|https?://[^/\s:@]+:[^/\s@]+@"
 )
 PRIVATE = re.compile(
-    r"(?i)(?:^|/)(?:events\.sqlite-(?:wal|shm|journal)|scanners/(?:summary\.json|[^/]+\.list)|\.env(?:\..*)?|id_(?:rsa|ed25519)|[^/]*\.(?:key|pem|p12|pfx|sqlite3?|db|jsonl|zip|log|before)"
-    r"|(?:registry[^/]*|ddos|nodes|inventory|policy|ip-state|trust|subscription|channels|tiles|xray|services|sub_status|security|edge-policy|signals|clients|behavior|service-policy|session_metrics|routing-profiles)\.json"
-    r"|[^/]*\.pending\.json|[^/]*_state\.json|state\.json|sub\.url|tg\.env|[^/]*_ed25519)$"
+    r"(?i)(?:^|/)(?:events\.sqlite-(?:wal|shm|journal)|scanners/(?:summary\.json|[^/]+\.list)|\.env(?:\..*)?|id_(?:rsa|ed25519)|[^/]*\.(?:key|pem|p12|pfx|sqlite3?|db|jsonl|zip|log|before|fernet|bin|sock)"
+    r"|(?:registry[^/]*|ddos|nodes|inventory|policy|ip-state|trust|subscription|channels|tiles|xray|services|sub_status|security|edge-policy|signals|clients|behavior|service-policy|session_metrics|routing-profiles|watch|targets|status|history|delivery|panel_users|telegram)\.json"
+    r"|[^/]*\.pending\.json|[^/]*_state\.json|salt|state\.json|sub\.url|tg\.env|[^/]*_ed25519)$"
 )
 
 
+def inspect_data(name, data):
+    if (b'"outbounds"' in data and b'"vnext"' in data and data.lstrip().startswith((b"{", b"["))):
+        raise SystemExit("Review possible subscription in " + name)
+    if PRIVATE.search(name) or SECRET.search(data) or (
+        b'"schema_version"' in data and b'"servers"' in data and b'"beacon_host"' in data
+        and data.lstrip().startswith(b"{")
+    ):
+        raise SystemExit("Review possible private material in " + name)
+
+
+def check_index():
+    """Check staged blobs even when the working file is clean or ignored."""
+    entries = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=ROOT).split(b"\0")
+    blobs = []
+    for entry in filter(None, entries):
+        meta, name = entry.split(b"\t", 1)
+        mode, oid, stage = meta.split()
+        if mode not in (b"100644", b"100755") or stage != b"0":
+            raise SystemExit("Unsafe index entry")
+        blobs.append((oid, name.decode("utf8")))
+    with tempfile.TemporaryFile() as batch:
+        batch.writelines(oid + b"\n" for oid, _ in blobs)
+        batch.seek(0)
+        with subprocess.Popen(["git", "cat-file", "--batch"], cwd=ROOT,
+                              stdin=batch, stdout=subprocess.PIPE) as git:
+            for oid, name in blobs:
+                actual, kind, size = git.stdout.readline().split()
+                if actual != oid or kind != b"blob" or int(size) > 16 << 20:
+                    raise SystemExit("Unexpected Git object: " + name)
+                data = git.stdout.read(int(size))
+                if len(data) != int(size) or git.stdout.read(1) != b"\n":
+                    raise SystemExit("Truncated Git object")
+                inspect_data(name, data)
+            if git.wait():
+                raise SystemExit("Could not inspect index")
+
+
 def prepare(dest):
+    check_index()
     files = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT
     ).decode("utf-8").split("\0")
@@ -30,13 +68,7 @@ def prepare(dest):
         if path.is_symlink() or not path.is_file() or ROOT not in path.resolve().parents:
             raise SystemExit("Missing or unsafe file: " + name)
         data = path.read_bytes()
-        if (b'"outbounds"' in data and b'"vnext"' in data and data.lstrip().startswith((b"{", b"["))):
-            raise SystemExit("Review possible subscription in " + name)
-        if PRIVATE.search(name) or SECRET.search(data) or (
-            b'"schema_version"' in data and b'"servers"' in data and b'"beacon_host"' in data
-            and data.lstrip().startswith(b"{")
-        ):
-            raise SystemExit("Review possible private material in " + name)
+        inspect_data(name, data)
         target = dest / name
         target.parent.mkdir(parents=True, exist_ok=True)
         if path.suffix in {".py", ".sh", ".sql", ".service", ".timer", ".conf", ".yml"}:

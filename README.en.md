@@ -19,6 +19,8 @@ It looks at your VPN the way a client inside Russia sees it and tells you in Tel
 
 </div>
 
+> [Optional five-minute monitoring](WATCH.md) correlates confirmed profiles across nodes. It runs in observation mode. Encrypted multi-node snapshots require a separate authenticated transport.
+
 ## Upgrade notes
 
 * [Node preflight](preflight/README.md) checks resources and recommends a profile without changing services.
@@ -993,11 +995,21 @@ cat /etc/channel-watch/panel_users_ed25519.pub
 install -m 755 panel_user_info.sh /usr/local/sbin/watch-user-info
 echo 'from="WATCHDOG_ADDRESS",command="/usr/local/sbin/watch-user-info",restrict ssh-ed25519 AAAA… channel-watch-users' >> /root/.ssh/authorized_keys
 # back on the watchdog: the panel server's host key and the panel address
-ssh-keyscan -t ed25519 PANEL_ADDRESS > /etc/channel-watch/panel_known_hosts
-echo '{"host": "PANEL_ADDRESS", "port": 22}' > /etc/channel-watch/panel_users.json
 ```
 
-Without these files everything works as before: the report shows the name from the Xray log, the node and the list. To
+Read the public host key from /etc/ssh/ssh_host_ed25519_key.pub at the panel console. Verify its fingerprint independently. Replace the placeholder on the watchdog. Existing files are preserved.
+
+```bash
+(
+  set -eC
+  umask 077
+  printf '%s\n' "PANEL_ADDRESS ssh-ed25519 <BASE64>" > /etc/channel-watch/panel_known_hosts
+  ssh-keygen -lf /etc/channel-watch/panel_known_hosts
+  echo '{"host": "PANEL_ADDRESS", "port": 22}' > /etc/channel-watch/panel_users.json
+)
+```
+
+Without a panel reply the five-minute monitor cannot confirm a profile. The daily report shows the name from the Xray log, the node and the list. To
 have the script read the database not as `postgres` but through a dedicated read-only role, apply `panel_ro_role.sql`
 on the panel server (instructions at the top of the file); `watch-user-info` will switch to it on its own.
 

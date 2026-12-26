@@ -898,11 +898,21 @@ cat /etc/channel-watch/panel_users_ed25519.pub
 install -m 755 panel_user_info.sh /usr/local/sbin/watch-user-info
 echo 'from="АДРЕС_СТОРОЖА",command="/usr/local/sbin/watch-user-info",restrict ssh-ed25519 AAAA… channel-watch-users' >> /root/.ssh/authorized_keys
 # снова на стороже: ключ сервера панели и адрес панели
-ssh-keyscan -t ed25519 АДРЕС_ПАНЕЛИ > /etc/channel-watch/panel_known_hosts
-echo '{"host": "АДРЕС_ПАНЕЛИ", "port": 22}' > /etc/channel-watch/panel_users.json
 ```
 
-Без этих файлов всё работает как раньше: в отчёте будет имя из журнала Xray, нода и список. Чтобы скрипт читал
+На консоли панели получите публичный ключ хоста из `/etc/ssh/ssh_host_ed25519_key.pub`. Сверьте его отпечаток через независимый канал. На Стороже замените значение в угловых скобках этим публичным ключом. Существующий файл не перезаписывается.
+
+```bash
+(
+  set -eC
+  umask 077
+  printf '%s\n' "АДРЕС_ПАНЕЛИ ssh-ed25519 <BASE64>" > /etc/channel-watch/panel_known_hosts
+  ssh-keygen -lf /etc/channel-watch/panel_known_hosts
+  echo '{"host": "АДРЕС_ПАНЕЛИ", "port": 22}' > /etc/channel-watch/panel_users.json
+)
+```
+
+Для пятиминутного мониторинга без ответа панели профиль останется неподтверждённым. В суточном отчёте без этих файлов будет имя из журнала Xray, нода и список. Чтобы скрипт читал
 базу не под `postgres`, а отдельной ролью только на чтение, примените на сервере панели `panel_ro_role.sql` (как — в
 начале файла); `watch-user-info` перейдёт на неё сам.
 

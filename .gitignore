@@ -64,3 +64,16 @@ session_metrics.json
 access.log*
 routing-profiles.json
 *.sqlite-journal
+
+# Runtime state and credentials
+watch.json
+targets.json
+status.json
+history.json
+delivery.json
+panel_users.json
+telegram.json
+*.fernet
+*.bin
+*.sock
+salt

@@ -3,7 +3,7 @@ import argparse
 import http.client
 import ssl
 import hashlib
-import hmac
+import itertools
 import ipaddress
 import json
 import os
@@ -16,7 +16,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import watch_alerts as alerts
-from internal_activity import address, read_log
+import watch_profiles as profiles
+from internal_activity import PRIVATE, address, beacon, read_log
 from inventory import require
 
 ROOT = Path("/var/lib/channel-watch")
@@ -81,6 +82,43 @@ def nets(file):
         return any(int(a)>>shift in vals for (version,shift),vals in groups.items() if version==a.version)
     return hit, hashlib.sha256(raw).hexdigest()
 
+def service_map(root):
+    path = root / 'etc/storozh-watch/targets.json'
+    try:
+        data = json.loads(read(path, 8192, True))
+    except FileNotFoundError:
+        data = []
+    require(type(data) is list and len(data) <= 30)
+    targets = {}
+    for pair in data:
+        require(type(pair) is list and len(pair) == 2)
+        host, port = pair
+        require(type(host) is str and '%' not in host and type(port) is int and 1 <= port <= 65535)
+        target = (address(host), port)
+        require(target not in targets)
+        targets[target] = 1 << len(targets)
+    digest = hashlib.sha256(encode([[str(ip), port] for ip, port in targets])).hexdigest()
+    return targets, digest
+
+
+def evidence(w, services, matches):
+    vertical = horizontal = internal_v = internal_h = mask = 0
+    for (proto, dest), ports in w.by_host.items():
+        vertical = max(vertical, len(ports))
+        if any(dest in net for net in PRIVATE):
+            internal_v = max(internal_v, len(ports))
+        if proto == 'tcp':
+            for port in ports:
+                mask |= services.get((dest, port), 0)
+    for (_, port), addrs in w.by_service.items():
+        if port in (53, 80, 443) or beacon.tor_game(port):
+            continue
+        horizontal = max(horizontal, len(addrs))
+        if w.internal:
+            internal_h = max(internal_h, sum(any(x in net for net in PRIVATE) for x in addrs))
+    return [vertical, horizontal, internal_v, internal_h, mask, w.denied, w.internal, matches]
+
+
 def analyze(role,root,now):
     path=root/'var/log/remnanode/access.log'
     t=now-now%300
@@ -88,79 +126,162 @@ def analyze(role,root,now):
     if meta.st_uid or not stat.S_ISREG(meta.st_mode) or meta.st_mode&0o022:raise ValueError()
     windows,stats=read_log(path,t-1,[])
     hit,digest=nets(root/'etc/storozh-shield/scanners.txt')
+    try:services,policy=service_map(root)
+    except Exception:services,policy={},''
     found=[]
     total=0
     for uid,w in windows.items():
         total+=len(w.sources)
         matches=sum(hit(src) for src in w.sources)
-        kinds=[e["label"] for e in w.evaluate(lambda msg,risk,*a:dict(label=msg,risk=risk)) if e["risk"]>=2]
+        ev=evidence(w,services,matches)
+        v,h,iv,ih,mask,denied,internal,_=ev
         flags=int(matches>0)
-        if 'Возможное вертикальное сканирование' in kinds:flags|=2
-        if 'Возможное горизонтальное сканирование' in kinds:flags|=4
-        if w.internal>=3:flags|=8
-        if w.denied:flags|=16
+        if v>=16:flags|=2
+        if h>=32:flags|=4
+        if internal>=3:flags|=8
+        if denied:flags|=16
         if w.blocked>=20 and w.blocked*2>=w.count:flags|=32
-        if flags:
-            found.append([uid,flags])
-    found.sort(key=lambda item:(-bool(item[1]&1),-bool(item[1]&6),item[0]))
-    partial=bool(stats['limited'] or len(found)>96 or stats.get('ignored') or stats.get('unordered'))
+        if mask:flags|=64
+        if flags:found.append((uid,flags,ev))
+    # Rotate ties when the packet is full.
+    found.sort(key=lambda x: x[0])
+    offset = (t // 300 * 96) % max(1, len(found))
+    found = found[offset:] + found[:offset]
+    found.sort(key=lambda x: (-bool(x[1]&6 or x[2][4].bit_count()>=2 or max(x[2][2:4])>=8), -bool(x[1]&1)))
+    partial=bool(stats['limited'] or len(found)>96 or stats.get('unparsed'))
     idle=bool(t-meta.st_mtime>300 or meta.st_size==0)
-    return dict(v=1,role=role,at=t,users=len(windows),requests=stats['accepted'],pairs=total,
-                limited=partial,idle=idle,skipped=stats.get('ignored',0),digest=digest,
-                flags=found[:96],overflow=max(0,len(found)-96),ino=meta.st_ino)
+    result=dict(v=1,role=role,at=t,users=len(windows),requests=stats['accepted'],pairs=total,
+                limited=partial,idle=idle,skipped=stats.get('unparsed',0),digest=digest,
+                flags=[[uid,bits] for uid,bits,_ in found[:96]],detail=[ev for _,_,ev in found[:96]],
+                policy=policy,schema=2,overflow=max(0,len(found)-96),ino=meta.st_ino)
+    while len(json.dumps(result,separators=(',',':')).encode())>8080:
+        result['limited']=True
+        result['overflow']+=1
+        result['flags'].pop()
+        result['detail'].pop()
+    return result
 
 
-def verify(row,role,t,digest):
+def unpack(row,role,t,digest):
     require(row['role']==role and row['v']==1 and row['at']==t)
-    require(len(digest)==64 and row['digest']==digest and type(row['flags']) is list and len(row['flags'])<=96)
+    require(row['digest']==digest and len(digest)==64 and type(row['flags']) is list and len(row['flags'])<=96)
     for k in ('users','pairs','requests','overflow','skipped'):
         require(type(row[k]) is int and 0<=row[k]<=1000000)
     require(len(row['flags'])<=row['users']<=row['pairs']<=row['requests'])
     require(all(type(row[k]) is bool for k in ('limited','idle')))
-    for uid,bits in row['flags']:
-        require(re.fullmatch('[0-9]{1,10}',uid) and type(bits) is int and 1<=bits<=63)
-    require(len(set(x[0] for x in row['flags']))==len(row['flags']))
-def confirm(candidates,lookup,exclude=()):
-    ids=sorted({uid for role,uid,bits in candidates})
-    selected=ids[:20]
-    try:db=lookup(selected) if selected else {}
-    except Exception:db={}
-    results=[];unknown=0
-    for role,uid,bits in candidates:
-        info=db.get(uid) if isinstance(db,dict) else None
-        if not isinstance(info,dict) or str(info.get('id'))!=uid:
-            unknown+=1;continue
-        name=info.get('username')
-        tag=str(info.get('tag') or '').strip().upper()
-        if tag in ('CORP','CORPORATE') or tag in exclude:continue
-        if not isinstance(name,str) or not name.strip():
-            unknown+=1;continue
-        results.append((role,uid,bits))
-    return results,unknown
-def report(now,get,lookup,digest,bases,external,nodes,markers=None,exclude=()):
+    require('schema' not in row or row['schema'] == 2)
+    v2=row.get('schema')==2
+    detail=row.get('detail') if v2 else [[0]*8 for _ in row['flags']]
+    require(type(detail)==list and len(detail)==len(row['flags']))
+    result={}
+    for (uid,bits),ev in zip(row['flags'],detail):
+        require(type(uid)==str and re.fullmatch('[0-9]{1,10}',uid) and type(bits) is int and 1<=bits<=(127 if v2 else 63))
+        require(uid not in result and type(ev) is list and len(ev)==8)
+        require(all(type(x)==int and 0<=x<=(2**30-1 if i==4 else 12000) for i,x in enumerate(ev)))
+        v,h,iv,ih,mask,denied,internal,matches=ev
+        if v2:
+            require(iv<=v and ih<=h and denied<=internal and max(iv,ih)<=internal)
+            require(bool(mask)==bool(bits&64) and bool(matches)==bool(bits&1))
+            require(bool(bits&2)==(v>=16) and bool(bits&4)==(h>=32))
+            require(bool(bits&8)==(internal>=3) and bool(bits&16)==bool(denied))
+        result[uid]=(bits,ev)
+    return result
+
+def identify(inputs, lookup, slot, exclude):
+    # Round robin across types and across IDs within each type.
+    tiers = [[], [], []]
+    for uid, rows in inputs.items():
+        if uid.startswith('0'):
+            continue
+        mask = 0
+        for _, _, ev in rows:
+            mask |= ev[4]
+        urgent = mask.bit_count() >= 2 or any(bits & 6 or max(ev[2:4]) >= 4 for _,bits,ev in rows)
+        tier = 0 if urgent else 1 if any(bits & 1 for _,bits,_ in rows) else 2
+        tiers[tier].append(uid)
+    batch = []
+    for tier in tiers:
+        tier.sort()
+        start = (slot // 300 * 6) % max(1, len(tier))
+        batch.append(iter(tier[start:] + tier[:start]))
+    ids = []
+    for group in itertools.zip_longest(*batch):
+        ids.extend(i for i in group if i is not None)
+        if len(ids) >= 20:
+            break
+    selected = ids[:20]
+    try:
+        db = lookup(selected) if selected else {}
+    except Exception:
+        db = {}
+    results = {}
+    unknown = len(inputs) - len(selected)
+    for uid in selected:
+        info = db.get(uid) if isinstance(db, dict) else None
+        if not isinstance(info, dict) or str(info.get('id')) != uid:
+            unknown += 1
+            continue
+        name = info.get('username')
+        tag = str(info.get('tag') or '').strip().upper()
+        if not isinstance(name, str) or not name.strip():
+            unknown += 1
+            continue
+        if tag in exclude:
+            continue
+        results[uid] = (name, {'TRIAL':'trial', 'PAID':'paid'}.get(tag, 'unknown'))
+    return results, unknown
+
+
+def report(now,get,lookup,digest,bases,external,nodes,markers=None,exclude=("CORP","CORPORATE"),policy=None,target_count=0):
     t=now-now%300
     out=dict(at=now,slot=t,missing=[],idle=[],limited=[],no_window=[],pairs=0,users=0,requests=0,external=external,bases=bases)
-    candidates=[]
+    inputs={}
+    registry=policy
+    unverified=[]
     for role in nodes:
         try:
             row=get(role,now)
-            verify(row,role,t,digest)
+            rows=unpack(row,role,t,digest)
         except Exception:
             out['missing'].append(role);continue
         if row['idle']:out['idle'].append(role)
         elif not row['users']:out['no_window'].append(role)
         if row['limited'] or row['overflow'] or row['skipped']:out['limited'].append(role)
         for k in ('users','pairs','requests'):out[k]+=row[k]
-        candidates.extend((role,uid,bits) for uid,bits in row['flags'])
-    ok,out['unknown']=confirm(candidates,lookup,exclude)
+        trusted=bool(registry and row.get('schema')==2 and row.get('policy')==registry
+                     and all(ev[4] < 1 << target_count for _,ev in rows.values()))
+        if not trusted:
+            unverified.append(role)
+        for uid,(bits,ev) in rows.items():
+            if not trusted:
+                bits=bits&63
+                ev=ev.copy();ev[4]=0
+            if bits:inputs.setdefault(uid,[]).append((role,bits,ev))
+    if unverified and policy is not None:
+        out['policy_gap']=unverified
+    ok,out['unknown']=identify(inputs,lookup,t,exclude)
     out['signals']={}
-    for role,uid,bits in ok:
-        if markers is not None:markers.append((role,uid,bits))
-        # Count independent observations. Do not join accounts by IP.
-        counts=out['signals'].setdefault(role,[0]*7)
-        for j in range(6):counts[j]+=bool(bits & (1<<j))
-        counts[6]+=bool(bits&1 and bits&6)
+    out['service_profiles']=0
+    out['multi_profiles']=0
+    for uid,(name,tag) in ok.items():
+        rows=inputs[uid]
+        if markers is not None:markers.append((uid,name,tag,rows))
+        if len(rows)>1:out['multi_profiles']+=1
+        if any(b&64 for _,b,_ in rows):out['service_profiles']+=1
+        for role,bits,_ in rows:
+            counts=out['signals'].setdefault(role,[0]*7)
+            for j in range(6):counts[j]+=bool(bits & (1<<j))
+            counts[6]+=bool(bits&1 and bits&6)
+    out['internal'] = dict(service=0,local=0,both=0)
+    for uid in ok:
+        a = profiles.aggregate(inputs[uid])
+        kind, _ = profiles.reason(a, {}, t)
+        if kind == 'service':out['internal']['service'] += 1
+        if profiles.local_signal(a, {}, t):out['internal']['local'] += 1
+        if a['ip'] and (a['scan'] or kind == 'local'):
+            out['internal']['both'] += 1
     return out
+
 
 def sources(now):
     import threats
@@ -223,6 +344,32 @@ def credentials():
     return {"token":env["BW_TG_TOKEN"], "chat":env["BW_TG_CHAT"]}
 
 
+def local_type(ids):
+    """Optional operator-run read-only adapter. One bounded request, no remote endpoint."""
+    import socket
+    import struct
+    require(1 <= len(ids) <= 20 and all(re.fullmatch('[1-9][0-9]{0,9}', i) for i in ids))
+    deadline = time.monotonic() + 3
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(3)
+        conn.connect(str(KEYS / 'type.sock'))
+        _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        require(uid == 0)
+        conn.sendall(encode(ids)+b'\n')
+        data = bytearray()
+        while len(data) < 1024:
+            conn.settimeout(max(0.01, deadline - time.monotonic()))
+            require(time.monotonic() < deadline)
+            part = conn.recv(1024-len(data))
+            if not part:
+                break
+            data.extend(part)
+            if data.endswith(b'\n'):
+                break
+        require(data.endswith(b'\n') and len(data) < 1024)
+        return json.loads(data)
+
+
 def run(args):
     import scanlists
     now = int(time.time())
@@ -238,9 +385,16 @@ def run(args):
         digest = hashlib.sha256(read(LIST, 4194304)).hexdigest()
     except Exception:
         digest = ""
+    tags = cfg.get("exclude_tags", [])
+    require(type(tags) is list and all(isinstance(t,str) and t.strip() and t==t.strip().upper() for t in tags))
+    require(type(cfg.get("include_corporate", False)) is bool)
+    if not cfg.get("include_corporate"):
+        tags = tags + ["CORP", "CORPORATE"]
+    require(type(cfg.get("type_lookup",False)) is bool)
+    targets, policy = service_map(Path("/"))
     markers = []
     out = report(now, sample, scanlists.panel_users, digest, sources(now),
-                 exposure(mapping, now), nodes, markers, cfg.get("exclude_tags", []))
+                 exposure(mapping, now), nodes, markers, tags, policy, len(targets))
     hist = WORK/"history.json"
     old = json.loads(read(hist, 16777216, True)) if hist.exists() else {}
     history = {k:v for k,v in old.items() if now-86400 < int(k) <= now}
@@ -248,23 +402,32 @@ def run(args):
     if args.check:
         print(alerts.digest(out, history, len(nodes), standby))
         return
+    path = WORK/"delivery.json"
+    state = json.loads(read(path, 16777216, True)) if path.exists() else {}
+    if state.get("processed_slot") == out["slot"]:
+        return
+    state["processed_slot"] = out["slot"]
+    policy_id = hashlib.sha256(policy.encode()).hexdigest()
+    salt = WORK/"salt"
+    if not salt.exists():
+        write(salt, os.urandom(32))
+    key = read(salt, 32, True)
+    require(len(key) == 32)
+    auth = credentials() if args.notify else None
+    if not args.notify:
+        # Keep observation history, without marking new incidents as delivered.
+        state = dict(state, cases={k:dict(v, last={}) for k,v in state.get('cases',{}).items()})
+    updated, notes = profiles.prepare(key, markers, state, out, lookup=local_type if args.notify and cfg.get("type_lookup") else None, policy=policy_id)
     write(hist, encode(history))
     write(WORK/"status.json", encode(out))
     if args.notify:
-        auth = credentials()
-        salt = WORK/"salt"
-        if not salt.exists():
-            write(salt, os.urandom(32))
-        key = read(salt, 32, True)
-        require(len(key) == 32)
-        tags = [(hmac.digest(key, encode([r,uid,alerts.category(bits)]), "sha256")[:12].hex(),
-                 r, alerts.category(bits)) for r,uid,bits in markers]
-        path = WORK/"delivery.json"
-        state = json.loads(read(path, private=True)) if path.exists() else {}
-        status = alerts.dispatch(out, history, state, tags, len(nodes),
-                                 lambda x:write(path, encode(x)), lambda s:send(auth,s), standby)
+        status = alerts.dispatch(out, history, updated, [], len(nodes),
+                                 lambda x:write(path, encode(x)), lambda s:send(auth,s), standby, notes=notes)
         if status not in ("ok","quiet","waiting"):
             raise RuntimeError("Telegram delivery needs review")
+    else:
+        state['cases'] = {k:dict(v, last={}) for k,v in updated['cases'].items()}
+        write(path, encode(state))
 
 
 def main():

@@ -42,6 +42,10 @@ def gaps(row, standby=()):
                if v != "ok" and (v == "partial") == partial]
         if bad:
             flags[label] = ", ".join(sorted(bad))
+    if row.get("policy_gap"):
+        flags["Проверить версию или список служебных адресов"] = names(row["policy_gap"])
+    if row.get("types",{}).get("unavailable"):
+        flags["Тип подписки"] = "сверка недоступна"
     if row["unknown"]:
         flags["Проверка подписок"] = "есть неподтверждённые сигналы"
     return flags
@@ -62,12 +66,15 @@ def digest(row, history, total, standby=()):
     if row["idle"]:
         lines.append("Нет свежих строк · " + names(row["idle"]))
     hits = sum(any(c[0] for c in v["signals"].values()) for v in data)
-    scans = sum(any(c[1] or c[2] for c in v["signals"].values()) for v in data)
-    both = sum(any(c[6] for c in v["signals"].values()) for v in data)
+    scans = sum(bool(v.get("internal",{}).get("local")) or any(c[1] or c[2] for c in v["signals"].values()) for v in data)
+    both = sum(bool(v.get("internal",{}).get("both")) or any(c[6] for c in v["signals"].values()) for v in data)
     low = sum(any(any(c[3:6]) for c in v["signals"].values()) for v in data)
     lines += ["", "Интервалы с сигналами",
               f"IP из списка · {hits}   Перебор · {scans}   Оба признака · {both}",
               f"Локальные адреса или отказы · {low}"]
+    lines.append("Служебные направления · " + str(sum(bool(v.get("internal",{}).get("service")) for v in data)))
+    lines.append("Локальный перебор · " + str(sum(bool(v.get("internal",{}).get("local")) for v in data)))
+    lines.append("Один профиль на разных нодах · " + str(sum(bool(v.get("multi_profiles")) for v in data)))
     weak = sum(bool(gaps(v, standby)) for v in data)
     issues = gaps(row, standby)
     if weak or issues or len(data)<288:
@@ -126,33 +133,57 @@ def plan(row, history, old, markers, total, standby=(), daily_handled=False):
         elif previous:
             chunks.append("✅ Сторож · охват проверок восстановлен")
         state.update(stable=current, coverage_at=now)
-    return state, "\n\n".join(chunks)[:3900]
+    return state, "\n\n".join(chunks)
 
 
-def dispatch(row, history, old, markers, total, save, send, standby=(), daily_handled=False):
-    """Persist before sending. Retry only an explicit refusal or a failed connection."""
+def dispatch(row, history, old, markers, total, save, send, standby=(), daily_handled=False, notes=()):
+    """One attempt per run. Do not retry an uncertain delivery automatically."""
     now = row["at"]
-    queued = old.get("queued")
-    state, text = plan(row, history, old, markers, total, standby, daily_handled)
-    if queued and now - queued["at"] <= 1800:
-        text = (text + "\n\n" + queued["text"]).strip()[:3900]
-    if old.get("retry", 0) > now:
-        if text:
-            state["queued"] = dict(at=queued["at"] if queued else now, text=text)
+    state, summary = plan(row, history, old, markers, total, standby, daily_handled)
+    queue = list(state.get("retries", []))
+    legacy = state.pop("queued", None)
+    if legacy:
+        queue.insert(0, legacy)
+    review = list(state.get("review_log", []))
+    previous = state.pop("inflight", None)
+    if previous:
+        review.append(previous)
+    state["review_log"] = review[-64:]
+    text = "\n\n".join([*notes, *([summary] if summary else [])])
+    if text:
+        if queue and len((queue[-1]["text"]+text).encode("utf-16-le")) <= 7000:
+            queue[-1] = dict(queue[-1], text=queue[-1]["text"]+"\n\n"+text)
+        else:
+            while text:
+                end = min(len(text), 3550)
+                while len(text[:end].encode("utf-16-le")) > 7100:
+                    end -= 64
+                if end < len(text):
+                    end = text.rfind("\n\n", 0, end) if "\n\n" in text[:end] else end
+                queue.append(dict(at=now, text=text[:end]))
+                text = text[end:].lstrip("\n")
+    # Keep the refused head, then compact the oldest backlog on a prolonged outage.
+    if len(queue) > 128:
+        cut = len(queue) - 127
+        lost = sum(v.get("compacted", 1) for v in queue[1:1+cut])
+        queue[1:1+cut] = [dict(at=queue[1]["at"], compacted=lost,
+            text=f"⚠️ Очередь переполнена. Сообщений без подробностей · {lost}. Проверьте журналы.")]
+    state["retries"] = queue
+    if not queue or state.get("retry", 0) > now:
         save(state)
-        return "waiting"
+        return "waiting" if queue else "quiet"
     state.pop("retry", None)
-    state.pop("queued", None)
-    if not text:
-        save(state)
-        return "quiet"
-    state.update(result="review", attempted=now)
+    first = queue.pop(0)
+    state.update(result="review", attempted=now, inflight=first)
     save(state)
-    status, delay = send(text)
-    if status in ("429","not_sent"):
-        state.update(result=status, retry=now+max(120,delay),
-                     queued=queued if queued and queued["text"]==text else dict(at=now,text=text))
-    elif status=="ok":
+    status, delay = send(first["text"])
+    state.pop("inflight")
+    if status in ("429", "not_sent"):
+        queue.insert(0, first)
+        state.update(result=status, retry=now+max(120,delay))
+    elif status == "ok":
         state.update(result="sent", sent=now)
+    else:
+        state["review_log"] = (review + [first])[-64:]
     save(state)
     return status

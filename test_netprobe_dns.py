@@ -303,7 +303,7 @@ def make_certs():
     ext = os.path.join(tmp, "ext.cnf")
     open(ext, "w").write("subjectAltName=DNS:node.test\nbasicConstraints=CA:FALSE\n")
     okk = (ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", ca_key, "-out", ca, "-days", "3",
-                "-subj", "/CN=Test Root CA")
+                "-subj", "/CN=Test Root CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
            and ossl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", csr, "-subj", "/CN=node-cn.test")
            and ossl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial", "-out", crt,
                     "-days", "3", "-extfile", ext))

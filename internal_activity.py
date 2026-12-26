@@ -1,6 +1,7 @@
 """Bounded local analysis of authenticated Xray requests. No active probes."""
 from collections import Counter, defaultdict
 import ipaddress
+import time
 import re
 import stat
 
@@ -77,7 +78,8 @@ class Window:
             entry["service"] += int(protected)
             self.denied += blocked
         self.by_host[proto, dest].add(port)
-        self.by_service[proto, port].add(dest)
+        if tag != "TORRENT":
+            self.by_service[proto, port].add(dest)
 
     def evaluate(self, finding):
         out = []
@@ -93,7 +95,7 @@ class Window:
             out.append(finding("Возможное вертикальное сканирование", 2, 1,
                                f"Портов одного узла по одному протоколу — {vertical}"))
         if horizontal >= 32:
-            out.append(finding("Возможное горизонтальное сканирование", 1 if self.p2p else 2, 0 if self.p2p else 1,
+            out.append(finding("Возможное горизонтальное сканирование", 2, 1,
                                f"Адресов на одном порту — {horizontal}",
                                "Есть признаки P2P" if self.p2p else "Проверить назначение обращений"))
         if self.protected:
@@ -147,6 +149,9 @@ def read_log(path, now, services):
                 cut = True
         del sample
         f.seek(pos)
+        low = time.strftime("%Y/%m/%d %H:%M:%S", time.gmtime(now-WINDOW+1))
+        high = time.strftime("%Y/%m/%d %H:%M:%S", time.gmtime(now))
+        stats["unparsed"] = 0
         previous_ts = None
         covered = False
         ordered = True
@@ -161,16 +166,21 @@ def read_log(path, now, services):
             stats["lines"] += 1
             if not raw.endswith(b"\n"):
                 stats["ignored"] += 1
+                stats["unparsed"] += 1
                 while raw and not raw.endswith(b"\n") and f.tell() < info.st_size:
                     raw = f.readline(min(info.st_size-f.tell(), 8192))
                 continue
             try:
                 line = raw.rstrip(b"\r\n").decode("utf8")
             except UnicodeDecodeError:
+                stats["unparsed"] += 1
                 stats["ignored"] += 1
                 continue
             row = parse(line, cache)
             if not row:
+                # A normal rejection is not a missed authenticated connection.
+                if " accepted " in line and (not HEADER.match(line) or low <= line[:19] <= high):
+                    stats["unparsed"] += 1
                 stats["ignored"] += 1
                 continue
             ts, uid, *rest = row
@@ -195,6 +205,8 @@ def read_log(path, now, services):
             stats["accepted"] += 1
             stats["names"] += rest[2] is None
         # A byte/row cap may discard only older history. Keep real limits independent.
+        if not ordered:
+            stats["limited"] = True
         stats["history_cut"] = cut
         stats["truncated"] = cut and not (covered and ordered)
         if stats["truncated"] or f.tell() < info.st_size:
