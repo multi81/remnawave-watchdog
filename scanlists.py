@@ -602,7 +602,7 @@ def run(argv, fetcher=None, run_ctl=None, hosts=None, send=None, now=None, base=
     summary["client_counts"] = {}
     for h in hosts:
         r = safe_call(h, "scan-clients")
-        ok = isinstance(r, dict) and r.get("ok") and isinstance(r.get("clients"), dict)
+        ok = isinstance(r, dict) and r.get("ok") is True and isinstance(r.get("clients"), dict)
         status = r.get("coverage", "legacy") if ok else "unknown"
         if status not in ("legacy", "ok", "partial", "unavailable", "stale", "no_lists"):
             status = "unknown"
@@ -616,12 +616,20 @@ def run(argv, fetcher=None, run_ctl=None, hosts=None, send=None, now=None, base=
         if status not in ("legacy", "ok", "partial"):
             continue
         for a, v in r["clients"].items():
+            try:
+                ipaddress.ip_address(a)
+                if not isinstance(v, dict) or type(v.get("last")) is not int:
+                    raise ValueError()
+            except (TypeError, ValueError):
+                summary["client_checks"][h] = "partial"
+                summary["client_counts"].pop(h, None)
+                continue
             cur = summary["clients"].get(a)
             if not cur or v.get("last", 0) > cur.get("last", 0):
                 summary["clients"][a] = dict(v, node=h, list=which_list(a, per_list))
     incomplete = sum(v != "ok" for v in summary["client_checks"].values())
     if incomplete:
-        notes.append("Неполная проверка клиентских адресов. Нет полной сверки на узлах — %d" % incomplete)
+        notes.append("Сверка IP клиентов неполная. Узлов с полной проверкой — %d из %d. Получение базы учитывается отдельно." % (len(hosts)-incomplete, len(hosts)))
     if users and summary["clients"]:   # кто это: ник, имя, подписка — из панели (если настроен доступ)
         info = users([v.get("user", "") for v in summary["clients"].values()]) or {}
         for v in summary["clients"].values():
@@ -644,7 +652,7 @@ def run(argv, fetcher=None, run_ctl=None, hosts=None, send=None, now=None, base=
             lines.append("⚠️ Приняли не всё: " + ", ".join(
                 "%s (%s)" % (html.escape(h), html.escape(summary["hosts"][h])) for h in partial))
         if new_clients:
-            lines.append("Новые наши клиенты в списке (%d) — они будут отрезаны, когда сканеры переведут в «отбрасывать»:" % len(new_clients))
+            lines.append("Совпадений клиентских IP с базой — %d. Совпадение не доказывает атаку." % len(new_clients))
             for a in new_clients[:10]:
                 lines.append("• " + html.escape(client_text(a, summary["clients"][a], now)))
             lines.append("Оставить в списке или в исключения — решать вам (исключения: /etc/channel-watch/scanners-exclude.txt).")

@@ -1,0 +1,17 @@
+[Unit]
+Description=Watchdog coverage and client summary
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/storozh-watch
+TimeoutStartSec=100
+MemoryMax=192M
+Nice=12
+LimitCORE=0
+ExecStart=/usr/bin/python3 -I -B /opt/remnawave-watchdog/watch_monitor.py

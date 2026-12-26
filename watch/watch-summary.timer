@@ -1,0 +1,7 @@
+[Unit]
+Description=Read watch snapshots after collection
+[Timer]
+OnCalendar=*-*-* *:02/5:00 UTC
+AccuracySec=3s
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,7 @@
+[Unit]
+Description=Collect completed five-minute Xray window
+[Timer]
+OnCalendar=*-*-* *:00/5:12 UTC
+AccuracySec=2s
+[Install]
+WantedBy=timers.target
