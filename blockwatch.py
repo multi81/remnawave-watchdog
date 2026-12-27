@@ -242,6 +242,8 @@ def lists_run(tg, bases, socks_port=None, work=None, sources=SOURCES, fetcher=fe
     os.makedirs(work, exist_ok=True)
     out = {"ts": int(time.time()), "sources": {}, "hits": {}, "neighbours": {},
            "targets": {"ips": len(tg["ips"]), "names": len(tg["names"])}}
+    # Exact, unexpanded IPv4 entries from this run only. Never claim a second download.
+    wide2 = []
     for key, url, what, _ in sources:
         path = os.path.join(work, key + ".lst")
         ok = fetcher(url, path, socks_port)
@@ -251,6 +253,8 @@ def lists_run(tg, bases, socks_port=None, work=None, sources=SOURCES, fetcher=fe
                 if what == "ip":
                     index = load_nets(path)
                     n = index[2]
+                    if key == 'rkn_ip2' and n >= 10:
+                        wide2 = [net for net in index[1] if net.prefixlen < 24]
                     for ip, who in tg["ips"].items():
                         m = ip_match(index, ip)
                         if m:
@@ -273,6 +277,13 @@ def lists_run(tg, bases, socks_port=None, work=None, sources=SOURCES, fetcher=fe
                 pass
         out["sources"][key] = {"ok": bool(ok and n), "n": n}
         out["hits"][key] = hits
+    src = out['sources'].get('rkn_net2', {})
+    if src and not src.get('ok') and wide2:
+        # Keep previous independent hits and its timestamp. The full file already
+        # contributes all these matches to rkn_ip2; do not generate duplicate alerts.
+        src.update(fallback='rkn_ip2', fallback_n=len(wide2),
+                   fallback_addresses=sum(net.num_addresses for net in wide2),
+                   fallback_hits=sum(any(ipaddress.ip_address(a) in net for net in wide2) for a in tg['ips']))
     return out
 
 
@@ -2211,14 +2222,18 @@ def check_text(res, when):
     if hard:
         out += [html.escape(f"⚠️ {who} — {name}, запись {rec}") for who, rec, name in hard]
     else:
-        out.append(f"✅ наших адресов и доменов в списках нет — сверено адресов: {lists['targets']['ips']}, "
+        intro = "⚠️ В доступных списках совпадений нет" if failed else "✅ наших адресов и доменов в списках нет"
+        out.append(f"{intro} — сверено адресов: {lists['targets']['ips']}, "
                    f"имён: {lists['targets']['names']}, списков: {sum(1 for v in src.values() if v['ok'])} из {len(src)}")
     if near:
         out.append(html.escape("ℹ️ рядом с нашими адресами в реестре есть чужие (та же подсеть /24, другие клиенты хостера): "
                                + ", ".join(f"{who} — {n}" for who, n in near)
-                               + ". Наших адресов в реестре нет, на работу это не влияет."))
+                               + ". Это не совпадение с адресом сервера."))
     if failed:
-        out.append(html.escape("⚠️ не скачались: " + ", ".join(failed)))
+        out.append(html.escape("⚠️ Нет данных из отдельных файлов — " + ", ".join(failed)))
+    fb = src.get("rkn_net2", {})
+    if fb.get("fallback") == "rkn_ip2":
+        out.append(f"Подсети из общего файла того же источника — {int(fb['fallback_n'])}. Совпали адреса — {int(fb['fallback_hits'])}. Отдельный файл не подтверждён.")
     out += ["", "<b>DNS</b> <i>(обычный ответ против защищённого)</i>"]
     odd = {n: r for n, r in res["dns"].items() if r["odd"]}
     for name, r in sorted(odd.items()):
@@ -2271,7 +2286,11 @@ def block_items(st, now):
         if hard:
             parts.append("⚠️ в списках: " + "; ".join(f"{who} — {name}" for who, name in hard))
         else:
-            parts.append(f"в списках блокировок наших адресов нет (сверено адресов: {tg.get('ips', 0)}, имён: {tg.get('names', 0)})")
+            intro = "в доступных списках совпадений нет" if failed else "в списках блокировок наших адресов нет"
+            parts.append(f"{intro} (сверено адресов: {tg.get('ips', 0)}, имён: {tg.get('names', 0)})")
+        fb = lists.get("sources", {}).get("rkn_net2", {})
+        if fb.get("fallback") == "rkn_ip2":
+            parts.append(f"отдельный файл подсетей недоступен, по общему файлу проверено {int(fb['fallback_n'])}")
         if now - lists["ts"] > LISTS_STALE:
             parts.append(f"⚠️ списки не обновлялись {int((now - lists['ts']) // 3600)} ч")
         else:

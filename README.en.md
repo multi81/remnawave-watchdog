@@ -9,6 +9,16 @@ It looks at your VPN the way a client inside Russia sees it and tells you in Tel
 
 **Telegram cards** · Scheduled summaries link to individual sections. A single VPN outage has diagnostics and, when available, a 24-hour history. The owner can pause repeats for that incident for 12 hours. Confirmed changes and recovery still arrive. The existing optional Telegram handler serves the buttons. Without a recent successful poll, the monitor sends full text. [Setup and checks (RU)](GUIDE.md#карточки-telegram)
 
+### Monitoring fixes
+
+| Event | Watchdog behavior |
+|---|---|
+| A node changes IP | After [route verification](address/README.en.md), client checks and scanner list delivery use the new address with the pinned SSH host key. Trust changes require separate review. |
+| A connection arrives between samples | Shield reads the remaining complete log records locally. Coverage stays partial after an observation gap until a full day has elapsed, or if the log changes during the read. |
+| The separate subnet file is empty | The monitor checks explicit networks from the same provider's full file. Reports flag the missing file and retain previous matches. |
+
+Update `shieldbot.py` and `blockwatch.py` on the monitor and `shield_ctl.py` on the nodes. Verify one node first. [Upgrade guide (RU)](GUIDE.md#обновление).
+
 **Optional IP handoff and QEMU events** · Compare fresh node reports with a pinned mTLS peer and SSH metrics. The owner can approve one Cloudflare A-record change in a private Telegram chat within 15 minutes. A local journal filter turns guest-agent calls into short event codes without forwarding arguments. Both integrations require separate setup. [Requirements and safeguards (RU)](address/CONFIRM.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)

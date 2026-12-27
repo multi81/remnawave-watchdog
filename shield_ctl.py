@@ -664,6 +664,63 @@ def full_map(data):
         return False
 
 
+def client_view(data):
+    """Extend a monitoring snapshot in memory. Never update the map used for blocking."""
+    if full_map(data):
+        return data["clients"], True
+    clients = data.get("clients") if isinstance(data, dict) else None
+    if not isinstance(clients, dict):
+        return {}, False
+    start, checked = data.get("continuous_since"), data.get("checked")
+    pos = data.get("pos")
+    if (type(start) is not int or type(checked) is not int or type(pos) is not int
+            or type(data.get("ino")) is not int or pos < 0
+            or not (0 < start <= checked - 86400 and -1 <= time.time() - checked <= 145)):
+        return clients, False
+    import calendar
+    import stat
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(ACCESS_LOG, flags), "rb") as log:
+            st = os.fstat(log.fileno())
+            length = st.st_size - pos
+            if (not stat.S_ISREG(st.st_mode) or st.st_ino != data["ino"]
+                    or not 0 < length <= 262144 or st.st_nlink != 1
+                    or (os.name == "posix" and (st.st_uid != os.geteuid() or st.st_mode & 0o022))):
+                return clients, False
+            if pos:
+                log.seek(pos - 1)
+                if log.read(1) != b"\n":
+                    return clients, False
+            tail = log.read(length)
+            if len(tail) != length or not tail.endswith(b"\n") or tail.count(b"\n") > 1024:
+                return clients, False
+            result = clients.copy()
+            for line in tail.decode("utf8").splitlines():
+                head, src = line.split(" from ", 1)
+                endpoint, action = src.split(" ", 1)
+                if action.startswith("rejected "):
+                    continue
+                if not action.startswith("accepted ") or " email: " not in action:
+                    return clients, False
+                addr, port = endpoint.removeprefix("tcp:").removeprefix("udp:").rsplit(":", 1)
+                if not port.isdecimal() or not 0 < int(port) < 65536:
+                    return clients, False
+                key = block_key(addr.strip("[]"))
+                ts = calendar.timegm(time.strptime(head[:19], "%Y/%m/%d %H:%M:%S"))
+                if not checked - 86400 <= ts <= time.time() + 15:
+                    return clients, False
+                old = result.get(key, [0, "", 0])
+                # Do not export new identities from the journal.
+                result[key] = [max(ts, old[0]), old[1] if len(old) > 1 else "", (old[2] if len(old) > 2 else 0) + 1]
+            end = os.stat(ACCESS_LOG, follow_symlinks=False)
+            if os.path.samestat(st, end) and st.st_size == end.st_size and st.st_mtime_ns == end.st_mtime_ns:
+                return result, True
+    except (OSError, ValueError, TypeError, IndexError, KeyError, OverflowError):
+        pass
+    return clients, False
+
+
 def cmd_scan_clients():
     """Наши клиенты (по журналу Xray за сутки), чьи адреса попали в список сканеров."""
     by_len, out = load_scanner_nets(), {}
@@ -675,12 +732,12 @@ def cmd_scan_clients():
     # File timestamps can lead the process clock by a fraction of a second.
     if not -1 <= time.time() - os.stat(CLIENTS_FILE).st_mtime <= 600:
         return {"ok": True, "clients": {}, "coverage": "stale"}
-    for k, v in data["clients"].items():
+    clients, full = client_view(data)
+    for k, v in clients.items():
         if in_scanners(k, by_len):
             out[k] = {"user": v[1] if len(v) > 1 else "", "last": v[0], "n": v[2] if len(v) > 2 else 0}
-    full = full_map(data)
     return {"ok": True, "clients": out, "coverage": "ok" if full else "partial",
-            "checked": len(data["clients"])}
+            "checked": len(clients)}
 
 
 def cmd_load(c, st):
@@ -785,8 +842,8 @@ def cmd_unblock(c, st, addrs):
 def cmd_clients(addrs):
     """Кто из адресов — наш клиент: {адрес: {user, last, n, node}}."""
     data = load_json(CLIENTS_FILE, None) or {}
-    cl, out = data.get("clients", {}), {}
-    full = full_map(data)
+    cl, full = client_view(data)
+    out = {}
     for x in addrs:
         try:
             k = block_key(x)
@@ -989,7 +1046,7 @@ class Busy(RuntimeError):
     pass
 
 
-def lock(path=None, wait=None, flock=None):
+def lock(path=None, wait=None, flock=None, *, read_only=False):
     """Исключительная блокировка на всё время команды: tick, block, mode и прочие не перетирают state.json
     друг друга. Ждём до wait секунд, потом Busy. -> дескриптор (закрыть — снять блокировку) или None (нет fcntl)."""
     flock = flock or (fcntl.flock if fcntl else None)
@@ -997,12 +1054,30 @@ def lock(path=None, wait=None, flock=None):
         return None
     path, wait = path or LOCK_FILE, LOCK_WAIT if wait is None else wait
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    if read_only:
+        import stat
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            # Bootstrap only on a writable filesystem, never use a second lock.
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            meta = os.fstat(fd)
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                    or meta.st_mode & 0o022 or meta.st_nlink != 1):
+                raise ValueError("unsafe lock")
+        except BaseException:
+            os.close(fd)
+            raise
+    else:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     ex, nb = getattr(fcntl, "LOCK_EX", 2), getattr(fcntl, "LOCK_NB", 4)
     deadline = time.monotonic() + wait
     while True:
         try:
             flock(fd, ex | nb)
+            if read_only and not os.path.samestat(meta, os.stat(path, follow_symlinks=False)):
+                raise OSError(errno.ESTALE, "lock changed")
             return fd
         except OSError as e:
             if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
@@ -1029,7 +1104,7 @@ def main(argv):
         # список сканеров и allow-sync — до блокировки: зависшая передача по SSH (обрыв без FIN, EOF не придёт) держит
         # только эту команду, а tick, status и кнопки работают
         data = sys.stdin.read(STDIN_CMDS[argv[0]]) if len(argv) == 1 and argv[0] in STDIN_CMDS else None
-        fd = lock()
+        fd = lock(read_only=argv[:1] in (["clients"], ["scan-clients"]))
         if remote and argv[:1] == ["block"] and not full_map(load_json(CLIENTS_FILE, None)):
             raise ValueError("нет полной свежей карты клиентов")
         st = load_json(STATE_FILE, {})   # state — только под блокировкой: иначе перетрём то, что записал соседний вызов

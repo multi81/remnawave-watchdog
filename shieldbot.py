@@ -255,6 +255,65 @@ def hosts():
         return {}
 
 
+POLICY_DIR = "/etc/storozh-ip"
+ROUTE_STATE = "/var/lib/storozh-ip/state.json"
+
+
+def _routing_file(path):
+    import stat
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0
+                or meta.st_mode & 0o022 or meta.st_size > 1048576):
+            raise ValueError("untrusted route metadata")
+        return json.loads(f.read(1048577))
+
+
+def _scan_command(host, h, args, original):
+    """Only the monitoring calls may follow an independently verified move."""
+    import ipaddress
+    if not args or args[0] not in ("scan-clients", "clients", "scanners-load", "allow-sync"):
+        return original
+    try:
+        policy = _routing_file(os.path.join(POLICY_DIR, "policy.json"))
+    except FileNotFoundError:
+        return original  # Optional DNS watcher not installed.
+    matches = [(d, p) for d, p in policy.items() if p["name"] == host and p["mode"] == "auto"]
+    if not matches:
+        return original
+    if len(matches) != 1:
+        raise ValueError("ambiguous policy")
+    (domain, policy), = matches
+    tag = policy["tag"]
+    port = policy["port"]
+    if (not re.fullmatch(r"[a-z][a-z0-9_-]{0,40}", tag) or tag == "monitor"
+            or policy["base"] != h["host"] or port != h.get("port", 22)
+            or type(port) is not int or not 1 <= port <= 65535):
+        raise ValueError("inventory mismatch")
+    state = _routing_file(ROUTE_STATE)
+    target = state["routes"].get(domain, policy["base"])
+    age = time.time() - state["last_run"]
+    ip = ipaddress.IPv4Address(target)
+    if (str(ip) != target or not ip.is_global or ip.is_multicast or ip.is_reserved
+            or not -15 <= age <= 900 or state.get("locked") or domain in state["pending"]
+            or domain in state.get("warnings", {}) or state["answers"].get(domain) != target
+            or list(state["answers"].values()).count(target) != 1):
+        raise ValueError("route not confirmed")
+    if target == policy["base"]:
+        return original
+    if args[0] == "allow-sync":
+        raise ValueError("trust requires separate review")
+    opts = ["BatchMode=yes", "IdentitiesOnly=yes", "IdentityAgent=none", "ForwardAgent=no",
+            "ClearAllForwardings=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no",
+            "GlobalKnownHostsFile=/dev/null", "UserKnownHostsFile=" + os.path.join(POLICY_DIR, "pins"),
+            "HostKeyAlias=node-" + tag, "HostKeyAlgorithms=ssh-ed25519", "VerifyHostKeyDNS=no",
+            "PasswordAuthentication=no", "ConnectTimeout=12", "ConnectionAttempts=1"]
+    return (["/usr/bin/ssh", "-T", "-F", "/dev/null", "-i", KEY, "-p", str(port)]
+            + [part for opt in opts for part in ("-o", opt)]
+            + ["root@" + target] + [str(a) for a in args])
+
+
 def run_ctl(host, args, hs=None, inp=None):
     """shield-ctl на сервере (через ключ щита). inp — на stdin (список сканеров). -> dict ответа или {"ok": False, …}."""
     h = (hs or hosts()).get(host)
@@ -263,6 +322,10 @@ def run_ctl(host, args, hs=None, inp=None):
     cmd = ["ssh", "-i", KEY, "-p", str(h.get("port", 22)), "-o", "BatchMode=yes", "-o", "ConnectTimeout=12",
            "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + KNOWN, "root@" + h["host"]] + [str(a) for a in args]
     try:
+        try:
+            cmd = _scan_command(host, h, args, cmd)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return {"ok": False, "error": "маршрут не подтверждён или нужна отдельная сверка доверия"}
         r = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=120 if inp else 60)
         return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"ok": False, "error": "нет ответа (код %d)" % r.returncode}
     except (subprocess.TimeoutExpired, ValueError, OSError, IndexError) as e:
