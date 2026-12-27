@@ -441,6 +441,13 @@ def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offe
         if frm != chat or cchat != chat:
             tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Нет доступа"})
             return "кнопка от чужого (%s) — отказ" % frm
+        if parts and parts[0] == "cf":
+            try:
+                import dns_confirm
+            except ImportError:
+                tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Модуль DNS отключён"})
+                return "DNS offline"
+            return dns_confirm.callback(cq, chat, tg, now)
         if parts and parts[0] == "tz":
             import tg_reports
             return tg_reports.callback(cq, chat, tg, now)

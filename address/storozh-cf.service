@@ -1,0 +1,20 @@
+[Unit]
+Description=Storozh owner-confirmed DNS check
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/channel-watch/dns_confirm.py
+LoadCredential=cloud:/etc/storozh-cf/cloud
+UMask=0077
+TimeoutStartSec=150
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/channel-watch/dns-confirm
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LimitCORE=0

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check observed IP changes for owner approval
+
+[Timer]
+OnActiveSec=15s
+OnUnitInactiveSec=45s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

@@ -9,6 +9,8 @@ It looks at your VPN the way a client inside Russia sees it and tells you in Tel
 
 **Telegram cards** · Scheduled summaries link to individual sections. A single VPN outage has diagnostics and, when available, a 24-hour history. The owner can pause repeats for that incident for 12 hours. Confirmed changes and recovery still arrive. The existing optional Telegram handler serves the buttons. Without a recent successful poll, the monitor sends full text. [Setup and checks (RU)](GUIDE.md#карточки-telegram)
 
+**Optional IP handoff and QEMU events** · Compare fresh node reports with a pinned mTLS peer and SSH metrics. The owner can approve one Cloudflare A-record change in a private Telegram chat within 15 minutes. A local journal filter turns guest-agent calls into short event codes without forwarding arguments. Both integrations require separate setup. [Requirements and safeguards (RU)](address/CONFIRM.md)
+
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Ubuntu 24.04 / 26.04](https://img.shields.io/badge/ubuntu-24.04%20%7C%2026.04-orange)
