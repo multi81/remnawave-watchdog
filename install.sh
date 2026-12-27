@@ -155,7 +155,7 @@ case "${ID:-}:${VERSION_ID:-}" in
 esac
 # vantage_client.py — TLS к точкам проверки с закреплённым отпечатком (blockwatch.agent_get для точек с "sha256")
 # globalping.py — взгляд из домашних сетей России (blockwatch.external_scan; включается в external.json)
-for f in probe.py nodewatch.py blockwatch.py netprobe.py rucheck.py build_channels.py vantage_client.py globalping.py tg_reports.py; do
+for f in probe.py nodewatch.py blockwatch.py netprobe.py rucheck.py build_channels.py tg_reports.py vantage_client.py globalping.py; do
   [ -s "$SRC/$f" ] || { echo "рядом со скриптом нет $f"; exit 1; }
 done
 missing=""
