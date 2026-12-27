@@ -79,6 +79,18 @@ def prepare(dest):
         target.chmod(path.stat().st_mode & 0o777)
 
 
+def annotate(test, output=""):
+    """Identify a failing suite even when Actions logs require a login."""
+    if os.getenv("GITHUB_ACTIONS") != "true" or not re.fullmatch(r"test_[a-z0-9_]+\.py", test.name):
+        return
+    # Keep raw output out of annotations. Only report an existing source line.
+    matches = re.findall(r'File "(?:[^"\n]*/)?' + re.escape(test.name) + r'", line (\d{1,6})', output)
+    line = int(matches[-1]) if matches else 1
+    failure = re.search(r"(?m)^(?:FAIL +([A-Z]+[0-9]+[a-z]?)\b|([A-Za-z]+Error):)", output)
+    code = " · " + (failure.group(1) or failure.group(2)) if failure else ""
+    print(f"::error file={test.name},line={line}::Failed {test.name} at line {line}{code}", flush=True)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp)
@@ -100,11 +112,13 @@ def main():
                 result = subprocess.run([sys.executable, "-B", str(test.relative_to(dest))], cwd=dest, timeout=600,
                                         env=dict(os.environ, PYTHONUTF8="1"), capture_output=True)
             except subprocess.TimeoutExpired:
+                annotate(test)
                 failures.append(test.name + " (timeout)")
                 continue
             if result.returncode:
                 failures.append(test.name)
                 tail = (result.stdout + result.stderr).decode("utf-8", "replace")[-1200:]
+                annotate(test, tail)
                 for line in tail.splitlines():
                     print("  |", line)
         if failures:
