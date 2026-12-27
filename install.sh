@@ -155,7 +155,7 @@ case "${ID:-}:${VERSION_ID:-}" in
 esac
 # vantage_client.py — TLS к точкам проверки с закреплённым отпечатком (blockwatch.agent_get для точек с "sha256")
 # globalping.py — взгляд из домашних сетей России (blockwatch.external_scan; включается в external.json)
-for f in probe.py nodewatch.py blockwatch.py netprobe.py rucheck.py build_channels.py vantage_client.py globalping.py; do
+for f in probe.py nodewatch.py blockwatch.py netprobe.py rucheck.py build_channels.py vantage_client.py globalping.py tg_reports.py; do
   [ -s "$SRC/$f" ] || { echo "рядом со скриптом нет $f"; exit 1; }
 done
 missing=""
@@ -167,7 +167,7 @@ if [ -n "$missing" ]; then
 fi
 python3 -c 'import ast, sys; [ast.parse(open(f, encoding="utf-8").read(), f) for f in sys.argv[1:]]' \
   "$SRC/probe.py" "$SRC/nodewatch.py" "$SRC/blockwatch.py" "$SRC/netprobe.py" "$SRC/rucheck.py" "$SRC/build_channels.py" \
-  "$SRC/vantage_client.py" "$SRC/globalping.py"
+  "$SRC/vantage_client.py" "$SRC/globalping.py" "$SRC/tg_reports.py"
 
 # --- ссылка подписки служебного пользователя ---
 install -d -m 700 "$ETC"
@@ -207,6 +207,8 @@ chmod 600 "$TG_ENV"
 install -d -m 755 /opt/channel-watch /var/lib/channel-watch
 # кнопки щита (shieldbot, из install_ddos.sh) шлют в Telegram через probe.py: новый probe.py — перезапустить их
 probe_changed=0; cmp -s "$SRC/probe.py" /opt/channel-watch/probe.py || probe_changed=1
+cmp -s "$SRC/tg_reports.py" /opt/channel-watch/tg_reports.py || probe_changed=1
+install -m 644 "$SRC/tg_reports.py" /opt/channel-watch/
 install -m 755 "$SRC/probe.py" "$SRC/nodewatch.py" "$SRC/blockwatch.py" "$SRC/netprobe.py" "$SRC/rucheck.py" "$SRC/build_channels.py" /opt/channel-watch/
 install -m 644 "$SRC/vantage_client.py" /opt/channel-watch/
 install -m 644 "$SRC/globalping.py" /opt/channel-watch/   # Globalping: взгляд из домашних сетей РФ

@@ -441,6 +441,9 @@ def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offe
         if frm != chat or cchat != chat:
             tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Нет доступа"})
             return "кнопка от чужого (%s) — отказ" % frm
+        if parts and parts[0] == "tz":
+            import tg_reports
+            return tg_reports.callback(cq, chat, tg, now)
         if parts and parts[0] == "dv":   # кнопки к превышению лимита устройств (devicebot, предлагает devicewatch)
             import devicebot
             return devicebot.handle_cb(cq, parts, chat, tg=tg, now=now, offers_path=offers_path, run=dv_run)
@@ -614,7 +617,7 @@ def main(argv):
             if what:
                 probe.log("shield: " + what)
         with open(BOT_STATE + ".tmp", "w") as f:
-            json.dump({"offset": offset}, f)
+            json.dump({"offset": offset, "reports_at": int(time.time())}, f)
         os.replace(BOT_STATE + ".tmp", BOT_STATE)
         try:
             n = process_followups(chat)

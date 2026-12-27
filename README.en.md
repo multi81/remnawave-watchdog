@@ -7,6 +7,8 @@
 **A watchdog for a VPN service built on Remnawave.**
 It looks at your VPN the way a client inside Russia sees it and tells you in Telegram what broke, why, and what it means for your users.
 
+**Telegram cards** · Scheduled summaries link to individual sections. A single VPN outage has diagnostics and, when available, a 24-hour history. The owner can pause repeats for that incident for 12 hours. Confirmed changes and recovery still arrive. The existing optional Telegram handler serves the buttons. Without a recent successful poll, the monitor sends full text. [Setup and checks (RU)](GUIDE.md#карточки-telegram)
+
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Ubuntu 24.04 / 26.04](https://img.shields.io/badge/ubuntu-24.04%20%7C%2026.04-orange)

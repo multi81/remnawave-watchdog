@@ -61,6 +61,7 @@ import blockwatch
 import netprobe
 import nodewatch
 import rucheck
+import tg_reports as reports
 
 # Через локальные SOCKS-порты сторожа ходим с паролем из socks.auth (netprobe.curl_socks); метка для
 # build_channels.py --socks-auth: этот модуль пароль умеет.
@@ -2052,6 +2053,7 @@ def main():
         until = max(st["channels"][n]["since"] for n in names)
         still = [c["name"] for c in ep if c["name"] not in names]
         put("back", m_back, mass_text("back", total, now, since, back=names, still=still, until=until))
+    card_meta = {}
     for idx, what, ch, args in deferred:
         deep_d = deeps.get(ch["name"])
         if what == "alert":
@@ -2060,6 +2062,13 @@ def main():
         else:
             s, diag = args
             alerts[idx] = remind_text(ch, s, diag, bad_now, len(chans), now, deep_d)
+        if s["status"] in ("DOWN", "FREEZE"):
+            key = reports.episode(ch["name"], s)
+            if what == "remind" and reports.muted(key, now):
+                alerts[idx] = ""
+            else:
+                card_meta[alerts[idx]] = dict(key=key, at=now, repeat=what == "remind",
+                                             channel=ch["name"], status=s["status"], since=s["since"])
     for name, deep_d in deeps.items():  # разбор каждого канала — в журнал, и в общем сбое тоже
         if name in st["channels"] and deep_d:
             note = blockwatch.name_note(deep_d)
@@ -2093,12 +2102,18 @@ def main():
     # очередь: если Telegram сейчас недоступен, оповещение не теряется, а уходит при следующей проверке
     alerts = [a for a in alerts if a]  # сообщения, влитые в общее, пустые
     queue = st.setdefault("unsent", [])
-    # пачка — список тревог (раньше — готовая строка; такие из старой очереди шлются как есть)
-    for i in range(0, len(alerts), 4):
-        queue.append(alerts[i:i + 4])
-    del queue[:-20]
+    bot = reports.active_bot(time.time())
+    api = sys.modules[__name__]
+    cards = st.setdefault("report_meta", {})
+    for packet in reports.packets(alerts, card_meta):
+        queue.append(packet)
+        for text in packet:
+            if text in card_meta:
+                cards[reports.digest(text)] = card_meta[text]
     save_state(st)  # тревоги уже в очереди: если проход убьют во время отправки, будет дубль, а не тишина
-    while queue:
+    for _ in range(40):
+        if not queue:
+            break
         item = queue[0]
         text = TG_HEAD + "\n\n".join(item) if isinstance(item, list) else str(item)
         if isinstance(item, list) and len(item) > 1 and tg_len(text) > TG_LIMIT:
@@ -2106,7 +2121,10 @@ def main():
             # отказе одного куска пачка разбилась бы на одиночные уже после того, как другие куски дошли (дубли)
             queue[0:1] = [[a] for a in item]
             continue
-        sent = tg_send(text)
+        tag = reports.digest(item[0]) if isinstance(item, list) and len(item) == 1 else None
+        sent = reports.incident(api, item[0], cards.get(tag), bot) if tag else None
+        if sent is None:
+            sent = tg_send(text)
         if sent == "fail":
             log(f"оповещение НЕ ушло в Telegram (нет связи), в очереди {len(queue)} — повторю при следующей проверке")
             break
@@ -2115,6 +2133,9 @@ def main():
             log(f"Telegram отверг пачку из {len(item)} оповещений — шлю по одной")
             continue
         queue.pop(0)
+        if tag:
+            cards.pop(tag, None)
+        save_state(st)
         log("оповещение отправлено в Telegram" if sent == "ok" else
             "Telegram отверг оповещение — пропускаю: " + tg_plain(text).replace("\n", " ")[:300])
 
@@ -2123,7 +2144,8 @@ def main():
     slot = max((h for h in SUMMARY_HOURS_UTC if utc.hour >= h), default=None)
     key = f"{utc:%Y-%m-%d} {slot:02d}" if slot is not None else None
     if key and st["last_summary"] != key and st.get("summary_bad") != key:
-        sent = tg_send(report_text(st, now, read_json("sub_status.json", {}), read_json("sub_changes.json", [])))
+        text = report_text(st, now, read_json("sub_status.json", {}), read_json("sub_changes.json", []))
+        sent = reports.report(api, st, now, text, bot)
         if sent == "bad":
             # отверг и простым текстом — не повторяем каждые 2 минуты; last_summary не трогаем: внешний сторож
             # увидит, что отчёт не ушёл

@@ -135,6 +135,7 @@ PY
   *) echo "не понимаю: $1 (см. шапку скрипта)"; exit 2 ;;
 esac
 
+[ -s "$OPT/tg_reports.py" ] || { echo "сначала обновите основной монитор через install.sh (нужен tg_reports.py)"; exit 1; }
 [ -s "$OPT/probe.py" ] || { echo "сначала install.sh: через probe.py уходят сообщения в Telegram"; exit 1; }
 for f in ddoswatch.py shieldbot.py scanlists.py behavscan.py; do [ -s "$SRC/$f" ] || { echo "рядом нет $f"; exit 1; }; done
 python3 -c 'import ast, sys; [ast.parse(open(f, encoding="utf-8").read(), f) for f in sys.argv[1:]]' \

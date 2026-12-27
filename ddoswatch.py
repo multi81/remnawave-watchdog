@@ -1478,7 +1478,8 @@ def main(argv):
                                                                    c, next((h for h in c["hosts"] if h.get("name") == n), None)))["rx_bps"])))
         return 0
     data = fetch_all(c)
-    for t in process(state, data, c, now, db):
+    from tg_reports import metric_messages
+    for t in metric_messages(process(state, data, c, now, db), probe):
         res = send(t)
         if not dry:   # заголовок — в журнал (25.10: для калибровки надо знать, что именно ушло)
             title = re.sub(r"<[^>]+>", "", t.split("\n", 1)[0]).strip()[:80]
