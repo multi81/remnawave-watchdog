@@ -555,6 +555,11 @@ def run(argv, fetcher=None, run_ctl=None, hosts=None, send=None, now=None, base=
         if name in accept:
             os.unlink(os.path.join(base, name + ".pending.json"))
     body = "".join("%s\n" % n for n in final)
+    # Shield collapses adjacent networks before writing the installed file.
+    installed = (net for family in (4, 6)
+                 for net in ipaddress.collapse_addresses(n for n in final if n.version == family))
+    canonical = "".join("%s\n" % net for net in installed)
+    summary["sha256"] = hashlib.sha256(canonical.encode()).hexdigest()
     # Scanner delivery cannot authorize new trusted addresses. Keep the existing set
     # unless the caller supplied a complete, independently approved literal list.
     allow_body = ""

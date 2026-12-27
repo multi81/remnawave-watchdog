@@ -137,13 +137,13 @@ esac
 
 [ -s "$OPT/tg_reports.py" ] || { echo "сначала обновите основной монитор через install.sh (нужен tg_reports.py)"; exit 1; }
 [ -s "$OPT/probe.py" ] || { echo "сначала install.sh: через probe.py уходят сообщения в Telegram"; exit 1; }
-for f in ddoswatch.py shieldbot.py scanlists.py behavscan.py; do [ -s "$SRC/$f" ] || { echo "рядом нет $f"; exit 1; }; done
+for f in ddoswatch.py shieldbot.py scanlists.py behavscan.py client_health.py; do [ -s "$SRC/$f" ] || { echo "рядом нет $f"; exit 1; }; done
 python3 -c 'import ast, sys; [ast.parse(open(f, encoding="utf-8").read(), f) for f in sys.argv[1:]]' \
-  "$SRC/ddoswatch.py" "$SRC/shieldbot.py" "$SRC/scanlists.py" "$SRC/behavscan.py"
+  "$SRC/ddoswatch.py" "$SRC/shieldbot.py" "$SRC/scanlists.py" "$SRC/behavscan.py" "$SRC/client_health.py"
 # повторный запуск — обновление: ставится только изменённое; что изменилось у работающего — перезапускается ниже
 first=0; [ -f /etc/systemd/system/channel-watch-shieldbot.service ] || first=1
 ch_bot=0 ch_timers=""
-for f in ddoswatch.py shieldbot.py scanlists.py behavscan.py; do
+for f in ddoswatch.py shieldbot.py scanlists.py behavscan.py client_health.py; do
   if ! cmp -s "$SRC/$f" "$OPT/$f"; then
     install -m 755 "$SRC/$f" "$OPT/"
     if [ "$f" = shieldbot.py ]; then ch_bot=1; fi

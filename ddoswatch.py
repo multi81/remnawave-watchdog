@@ -1171,11 +1171,20 @@ def scan_lines(hosts, summary_path=None):
     if total and top:
         line += " · больше всего: " + ", ".join("%s (%s)" % (html.escape(n), cnt(p)) for n, p in top if p)
     info.append(line)
-    if sm.get("notes"):
-        issues.append("🔎 <b>Список сканеров:</b> " + html.escape("; ".join(sm["notes"])))
-    hs = sm.get("hosts") or {}
+    for note in sm.get("notes") or []:
+        if note.startswith(("Проверка IP за сутки", "Суточная сверка IP снова полная", "Сверка IP клиентов неполная.")):
+            stamp = msk(sm["ts"]).strftime("%d.%m %H:%M") if sm.get("ts") else "время неизвестно"
+            info.append("При выпуске списка (%s МСК) · %s" % (stamp, html.escape(note)))
+        else:
+            issues.append("🔎 <b>Список сканеров:</b> " + html.escape(note))
+    from client_health import delivery
+    hs = delivery(sm, hosts, int(time.time()))
     bad = [h for h, v in hs.items() if not str(v).startswith("ok")]   # «ok, отвергнуто N» — принят, но не весь
     part = [h for h, v in hs.items() if str(v).startswith("ok") and str(v) != "ok"]
+    confirmed = sum(1 for name, result in hs.items()
+                    if result == "ok" and sm.get("hosts", {}).get(name) != "ok")
+    if confirmed:
+        info.append("Список сканеров · доставка подтверждена позднее · серверов %d" % confirmed)
     if bad:
         issues.append("🔎 <b>Список сканеров не приняли:</b> " + ", ".join(html.escape(h) for h in bad))
     if part:
@@ -1335,6 +1344,10 @@ def report_lines(since, now, state=None, c=None, db=None):
         nb = db.execute("select count(distinct host) from baseline").fetchone()[0]
         tail.append("пороги по нагрузке: у %d из %d" % (nb, len(names)))
         out.append(" · ".join(tail))
+        from client_health import overview
+        line = overview(hosts, now)
+        if line:
+            out.append(line)
         return out
     except sqlite3.Error:
         return []
@@ -1439,6 +1452,10 @@ def report_sections(since, now, state=None, c=None, db=None):
         issues += b_iss
         info += b_inf
         s_iss, s_inf = scan_lines(hosts)
+        from client_health import overview
+        line = overview(hosts, now)
+        if line:
+            info.append(line)
         issues += s_iss
         info += s_inf
         return issues, info
@@ -1508,6 +1525,18 @@ def main(argv):
             send(text)
         probe.log("ddos: %s %s %s" % ("атака" if attack_kind else "щит, предложение", o["host"],
                                       "отправлено " + oid if oid else "НЕ отправлено с кнопками"))
+    if not dry:
+        try:
+            import client_health
+            for host in c["hosts"]:
+                name = host["name"]
+                entry = state.get("hosts", {}).get(name, {})
+                window = ((entry.get("last_m") or {}).get("shield") or {}).get("window")
+                if isinstance(window, dict):
+                    client_health.observe(entry.setdefault("window", {}), window, int(now))
+            client_health.notify(state.get("hosts", {}), now, send)
+        except Exception:
+            probe.log("Сторож · диагностика окна сверки недоступна")
     if now - state.get("baseline_at", 0) >= BASELINE_EVERY:
         recompute_baseline(db, [h["name"] for h in c["hosts"]], now)
         state["baseline_at"] = now

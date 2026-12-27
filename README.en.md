@@ -41,6 +41,9 @@ Update `shieldbot.py` and `blockwatch.py` on the monitor and `shield_ctl.py` on 
 * Collector snapshots now use owner-only files. Check any custom readers. Collection picks up an Xray log created after startup.
 * Telegram checks client coverage again before an address block. Missing, legacy or incomplete data on any configured Shield host prevents the block. Continuous logging for 24 hours is required after startup or rotation. Hosts without Xray logs cannot confirm coverage. Old buttons that include known clients are rejected.
 * Scanner list delivery and client coverage are reported separately. An incomplete map can still contain useful matches.
+* **Client window diagnostics.** The collector observes log replacement, shrinking files and sampling gaps. A simple `daily` or `hourly` rule in `/etc/logrotate.d/remnanode` is a hint. More complex setups rely on observed changes. Rotation settings remain untouched.
+* **Telegram alerts.** Two distinct polls confirming frequent rotation or 24 hours and five minutes of observation without a full window trigger a grouped alert. Recovery requires a full day. The report counts hosts that have sent the new diagnostic data. This never grants permission to block.
+* **Scanner delivery.** A lost reply can be reconciled with a fresh SHA-256 reading of the installed file from the same release period. Counts alone never clear a warning. Partial acceptance remains visible. Update the monitor via `install_ddos.sh` and collectors via `server_install.sh` to enable these metrics.
 
 
 [M3.5 · Local DNS diagnostics (Russian)](DNS.md) — on-demand checks of DNS answers, DNSSEC, latency and Unbound counters.

@@ -465,6 +465,59 @@ def static_part(iface, failed, docker=(None, None), sh=None, bk=None):
     return m
 
 
+
+def scanner_digest(path="/etc/storozh-shield/scanners.txt"):
+    """Read only a bounded, ordinary, root-owned snapshot. Never send its contents."""
+    import hashlib
+    import stat
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_mode & 0o022
+                    or not 0 < st.st_size <= 4194304):
+                return None
+            raw = stream.read(st.st_size)
+            end = os.stat(path, follow_symlinks=False)
+            if (len(raw) == st.st_size and os.path.samestat(st, end)
+                    and st.st_mtime_ns == end.st_mtime_ns and end.st_size == st.st_size):
+                return hashlib.sha256(raw).hexdigest()
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+def window_sample(log, checked, start, pos, ino, limit, rule="/etc/logrotate.d/remnanode"):
+    """Optional diagnostics only. A simple local rule is a hint, not a rotation event."""
+    try:
+        st = os.stat(log, follow_symlinks=False)
+        import stat
+        if not stat.S_ISREG(st.st_mode) or st.st_ino != ino:
+            return None
+        row = dict(checked=checked, start=start, ino=ino, size=st.st_size,
+                   lag=pos is None or pos < st.st_size and not start, limit=bool(limit))
+        try:
+            with open(rule, encoding="utf-8") as fh:
+                text = fh.read(16385)
+            if len(text) <= 16384:
+                lines = [line.split("#", 1)[0].strip() for line in text.splitlines()]
+                for line_no, line in enumerate(lines):
+                    if line not in (str(log) + " {", os.path.dirname(str(log)) + "/*.log {"):
+                        continue
+                    end = lines.index("}", line_no + 1)
+                    options = [opt.split()[0] for opt in lines[line_no + 1:end] if opt]
+                    periods = [x for x in options if x in
+                               ("hourly", "daily", "weekly", "monthly", "yearly", "size", "minutes")]
+                    if periods in (["hourly"], ["daily"]) and "minsize" not in options:
+                        row["rule"] = periods[0]
+                    break
+        except (OSError, ValueError):
+            pass
+        return row
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def main():
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     samples, prev, failed, failed_at, docker, sh, bk = [], None, [], 0.0, (None, None), None, None
@@ -486,8 +539,15 @@ def main():
             failed, docker, sh, bk, failed_at = failed_units(), containers(), shield(now=t0), backups(), t0
             if sh is not None and cl and complete:
                 sh["clients"] = len(cl.map)
+                window = window_sample(cl.log, cl.checked, cl.continuous_since, cl.pos,
+                                       cl.ino, len(cl.map) >= CLIENTS_MAX)
+                if window:
+                    sh["window"] = window
             if sh is not None and sh.get("loaded"):
                 sh["proto_pps"] = proto_rates(sh, prev_proto, t0)
+                digest = scanner_digest()
+                if digest:
+                    sh["scan"]["sha256"] = digest
         iface = default_iface()
         nd, ns, (ct, ci) = (netdev(iface) if iface else None), netstat(), cpu_times()
         cur = {"t": time.monotonic(), "nd": nd, "ns": ns, "ct": ct, "ci": ci, "ov": overload(iface) if iface else None}
