@@ -119,6 +119,40 @@ def evidence(w, services, matches):
     return [vertical, horizontal, internal_v, internal_h, mask, w.denied, w.internal, matches]
 
 
+def add_activity(result,windows,t,extra):
+    """Reserve the full v2 payload first. Never evict a flag to add context."""
+    existing=result['flags']
+    ordered=[(i,uid) for i,(uid,_) in enumerate(existing)]
+    # A saturated slot must not permanently favour the same new signals.
+    extra.sort()
+    offset=(t//300*17)%max(1,len(extra))
+    extra=extra[offset:]+extra[:offset]
+    extra.sort(key=lambda uid: windows[uid].count<3000 and max(windows[uid].by_second.values())<100)
+    ordered.extend((uid,uid) for uid in extra[:96-len(existing)])
+    entries=[]
+    for key,uid in ordered:
+        w=windows[uid]
+        minutes=[w.timeline.get(m,{}) for m in range(t//60-5,t//60)]
+        def series(name):
+            seq=[minute.get(name,0) for minute in minutes]
+            return seq if any(seq) else []
+        entries.append([key,max(w.by_second.values()),w.game,series('requests'),
+                        series('policy_denied'),series('p2p'),series('internal')])
+    result['activity28']=entries
+    expected=len(existing)+len(extra)
+    while True:
+        if len(entries)<expected:
+            result['limited']=result['activity_cut']=True
+        if len(json.dumps(result,separators=(',',':')).encode())<=8080:
+            return
+        if not entries:
+            # Even an empty extension does not fit. limited still signals the gap.
+            result.pop('activity28')
+            result.pop('activity_cut',None)
+            return
+        entries.pop()
+
+
 def analyze(role,root,now):
     path=root/'var/log/remnanode/access.log'
     t=now-now%300
@@ -129,6 +163,7 @@ def analyze(role,root,now):
     try:services,policy=service_map(root)
     except Exception:services,policy={},''
     found=[]
+    extra=[]
     total=0
     for uid,w in windows.items():
         total+=len(w.sources)
@@ -143,6 +178,8 @@ def analyze(role,root,now):
         if w.blocked>=20 and w.blocked*2>=w.count:flags|=32
         if mask:flags|=64
         if flags:found.append((uid,flags,ev))
+        elif w.p2p>=2 or w.count>=3000 or max(w.by_second.values(),default=0)>=100:
+            extra.append(uid)
     # Rotate ties when the packet is full.
     found.sort(key=lambda x: x[0])
     offset = (t // 300 * 96) % max(1, len(found))
@@ -159,6 +196,7 @@ def analyze(role,root,now):
         result['overflow']+=1
         result['flags'].pop()
         result['detail'].pop()
+    add_activity(result,windows,t,extra)
     return result
 
 
@@ -185,7 +223,12 @@ def unpack(row,role,t,digest):
             require(bool(bits&2)==(v>=16) and bool(bits&4)==(h>=32))
             require(bool(bits&8)==(internal>=3) and bool(bits&16)==bool(denied))
         result[uid]=(bits,ev)
-    return result
+    import watch_activity
+    try:
+        return watch_activity.enrich(row,result)
+    except ValueError:
+        row['limited']=True
+        return result
 
 def identify(inputs, lookup, slot, exclude):
     # Round robin across types and across IDs within each type.
@@ -234,7 +277,7 @@ def identify(inputs, lookup, slot, exclude):
 
 def report(now,get,lookup,digest,bases,external,nodes,markers=None,exclude=("CORP","CORPORATE"),policy=None,target_count=0):
     t=now-now%300
-    out=dict(at=now,slot=t,missing=[],idle=[],limited=[],no_window=[],pairs=0,users=0,requests=0,external=external,bases=bases)
+    out=dict(at=now,slot=t,expected=len(nodes),missing=[],idle=[],limited=[],no_window=[],pairs=0,users=0,requests=0,external=external,bases=bases)
     inputs={}
     registry=policy
     unverified=[]
@@ -254,7 +297,7 @@ def report(now,get,lookup,digest,bases,external,nodes,markers=None,exclude=("COR
             unverified.append(role)
         for uid,(bits,ev) in rows.items():
             if not trusted:
-                bits=bits&63
+                bits=bits&(63|128)
                 ev=ev.copy();ev[4]=0
             if bits:inputs.setdefault(uid,[]).append((role,bits,ev))
     if unverified and policy is not None:
@@ -298,6 +341,7 @@ def exposure(mapping, now):
     except Exception:
         hosts = {}
     missing = []
+    packets = sources_seen = 0
     for role, name in mapping.items():
         try:
             host = hosts[name]
@@ -305,9 +349,12 @@ def exposure(mapping, now):
             scan = shield["scan"]
             require(shield["loaded"] is True and -15 <= now-host["last_ts"] <= 210)
             require(scan["mode"] == "count" and -15 <= now-scan["updated"] < 172800 and scan["nets"] > 0)
+            if type(scan.get('packets')) is int and 0 <= scan['packets'] < 2**63:
+                packets += scan['packets']
+                sources_seen += 1
         except Exception:
             missing.append(role)
-    return dict(total=len(mapping), gaps=sorted(missing))
+    return dict(total=len(mapping), gaps=sorted(missing), packets=packets, sources=sources_seen)
 
 
 def classify(code,data,chat):
@@ -322,17 +369,30 @@ def send(auth,body):
     link=None
     try:
         if not re.fullmatch(r'[0-9]{6,14}:[A-Za-z0-9_-]{30,60}',auth['token']) or not re.fullmatch(r'-?[1-9]\d{3,18}',auth['chat']):return 'uncertain',0
-        data=json.dumps(dict(chat_id=auth['chat'],text=body,disable_web_page_preview=True)).encode()
+        payload=dict(chat_id=auth['chat'],text=body,disable_web_page_preview=True)
+        nonce=None
+        try:
+            if auth.get('cards'):
+                import watch_cards
+                nonce,keyboard=watch_cards.prepare(auth['chat'],body,auth.get('pages') if '🛡 Сторож · мониторинг за сутки' in body else None)
+                if keyboard:payload['reply_markup']=keyboard
+        except Exception:print('operator keyboard unavailable',file=sys.stderr)
+        data=json.dumps(payload).encode()
         link=http.client.HTTPSConnection('api.telegram.org',443,timeout=6,context=ssl.create_default_context())
         try:link.connect()
         except OSError:return 'not_sent',45
         link.request('POST','/bot'+auth['token']+'/sendMessage',data,{'Content-Type':'application/json'})
         reply=link.getresponse()
-        return classify(reply.status,json.loads(reply.read(32769)),auth['chat'])
+        response=json.loads(reply.read(32769))
+        status=classify(reply.status,response,auth['chat'])
+        if nonce and status[0]=='ok':
+            try:
+                if not watch_cards.bind(nonce,auth['chat'],response['result']['message_id']):raise ValueError()
+            except Exception:print('operator keyboard bind failed',file=sys.stderr)
+        return status
     except Exception:return 'uncertain',0
     finally:
         if link is not None:link.close()
-
 
 def credentials():
     path = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "telegram"
@@ -391,6 +451,7 @@ def run(args):
     if not cfg.get("include_corporate"):
         tags = tags + ["CORP", "CORPORATE"]
     require(type(cfg.get("type_lookup",False)) is bool)
+    require(type(cfg.get("cards",False)) is bool)
     targets, policy = service_map(Path("/"))
     markers = []
     out = report(now, sample, scanlists.panel_users, digest, sources(now),
@@ -418,11 +479,26 @@ def run(args):
         # Keep observation history, without marking new incidents as delivered.
         state = dict(state, cases={k:dict(v, last={}) for k,v in state.get('cases',{}).items()})
     updated, notes = profiles.prepare(key, markers, state, out, lookup=local_type if args.notify and cfg.get("type_lookup") else None, policy=policy_id)
+    pages = None
+    if args.notify and cfg.get("cards"):
+        try:
+            require(auth["chat"].isdigit() and not auth["chat"].startswith("0"))
+            import watch_details
+            pages = watch_details.sync(out,history,updated)
+            out["cards_ok"] = True
+        except Exception:
+            out["cards_ok"] = False
+            print("Watch cards unavailable, using plain text",file=sys.stderr)
+    out["processed"] = True
+    out["coverage"] = "partial" if alerts.gaps(out,standby) else "ok"
     write(hist, encode(history))
     write(WORK/"status.json", encode(out))
     if args.notify:
+        context = {}
+        def deliver(text):
+            return send(dict(auth,cards=out.get("cards_ok",False),pages=context.get("pages")),text)
         status = alerts.dispatch(out, history, updated, [], len(nodes),
-                                 lambda x:write(path, encode(x)), lambda s:send(auth,s), standby, notes=notes)
+                                 lambda x:write(path, encode(x)), deliver, standby, notes=notes, pages=pages, context=context)
         if status not in ("ok","quiet","waiting"):
             raise RuntimeError("Telegram delivery needs review")
     else:

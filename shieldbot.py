@@ -517,6 +517,13 @@ def handle(upd, chat, tg=tg_call, run=run_ctl, status=all_status, now=None, offe
         if parts and parts[0] == "dv":   # кнопки к превышению лимита устройств (devicebot, предлагает devicewatch)
             import devicebot
             return devicebot.handle_cb(cq, parts, chat, tg=tg, now=now, offers_path=offers_path, run=dv_run)
+        if parts and parts[0] == "w28":
+            try:
+                import watch_cards
+                watch_cards.handle(cq,chat,tg,now)
+                return "Сторож · просмотр и отметки"
+            except Exception:
+                return "Сторож · карточка недоступна"
         if parts and parts[0] == "ev":
             try:
                 from observe_buttons import handle_event

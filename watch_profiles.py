@@ -1,4 +1,5 @@
 """Observation only. Receives only users confirmed by the central panel."""
+import watch_activity
 import hashlib
 import hmac
 import json
@@ -63,13 +64,16 @@ def notice(code,item,provider):
     rank=item['kind']
     rows=item['rows']
     t=time.strftime('%d.%m %H:%M МСК',time.gmtime(item['slot']+10800))
-    title={'service':'Обращения к служебным портам','local':'Признаки внутреннего сканирования',
+    title={'activity':'Необычная активность подписки','service':'Обращения к служебным портам','local':'Признаки внутреннего сканирования',
            'scan':'Признаки перебора','ip':'Совпадение IP со списком'}[rank]
     def names(values):
         return ', '.join(values[:6]) + (f' и ещё {len(values)-6}' if len(values)>6 else '')
     parts=[('🟠' if rank=='ip' else '🔎')+f' Сторож · {title}',f'Профиль {code[:10].upper()} · {t}',
            'Ноды с сигналами · '+names([k.upper() for k in a['roles']]),
            'Тип подписки · '+label(item['tag'],provider)]
+    detail=item['detail']
+    parts.append(f"Риск · {detail['risk']}/4")
+    parts.extend(detail['lines'])
     if rank=='service':
         parts.append(f"Разных служебных направлений · {item['managed']} за последние два интервала")
         parts.append("Так может выглядеть и штатная работа администратора по SSH.")
@@ -87,7 +91,7 @@ def notice(code,item,provider):
         parts.append("IP входа в общей базе · "+names([role.upper() for role,b,_ in rows if b&1]))
     else:parts.append('Совпадений IP в проверенных записях нет.')
     denied=sum(r[2][5] for r in rows)
-    if denied:parts.append(f'Записей с меткой запрета во внутреннюю сеть · {denied}')
+    if denied and rank!='activity':parts.append(f'Записей с меткой запрета во внутреннюю сеть · {denied}')
     parts.append(f"За 24 ч · {item['count']} пятиминутных интервалов с признаками")
     if item.get('limited'):parts.append("Часть данных недоступна.")
     return "\n".join(parts)
@@ -98,6 +102,9 @@ def evaluate(key,markers,old,row,policy):
     pending={k:dict(v) for k,v in old.get("card_wait",{}).items()}
     wanted={}
     counters=dict(service=0,local=0,both=0)
+    checks={}
+    counters.update(burst=0,p2p=0,denied=0,blocked=0,game=0,activity=0)
+
     for uid,name,tag,rows in markers:
         code=alias(key,uid,name)
         a=aggregate(rows)
@@ -105,6 +112,10 @@ def evaluate(key,markers,old,row,policy):
         if prev.get("slot")==slot:continue
         if prev and prev.get('policy') != policy:prev=dict(prev,mask=0)
         kind,managed=reason(a,prev,slot)
+        detail=watch_activity.assess(rows,kind)
+        kind=detail['kind']
+        for flag in detail['flags']:counters[flag]+=1
+        if kind=='activity':counters['activity']+=1
         match=bool(a['ip'] and kind not in ('ip','other'))
         level=kind+('+ip' if match else '')
         local = local_signal(a,prev,slot)
@@ -117,6 +128,8 @@ def evaluate(key,markers,old,row,policy):
         if local:extra.append('local')
         if a['scan'] & 2:extra.append('ports')
         if a['scan'] & 4:extra.append('hosts')
+        for reason_code in ('burst','blocked'):
+            if reason_code in detail['flags']:extra.append(reason_code)
         new=level not in last or any(flag not in last for flag in extra)
         if kind!='other':
             if not prev and kind in ('scan','ip') and not match and old_signal(key,old.get("seen",{}),uid,rows,now):
@@ -128,32 +141,36 @@ def evaluate(key,markers,old,row,policy):
             if a['scan']:last['scan']=now
             if match and a['scan']:last['scan+ip']=now
         cases[code]=dict(policy=policy,slot=slot,hours=history,last=last,near=a['near'],mask=a['mask'])
-        if kind=='other' or not new:continue
+        if kind!='other':
+            cases[code]['observation']=dict(tag=tag,risk=detail['risk'],kind=kind,flags=detail['flags'],
+                  timeline=detail['timeline'],roles=a['roles'],complete=detail['complete'],at=now)
+        elif 'observation' in prev:cases[code]['observation']=prev['observation']
+        if 'plan' in prev:cases[code]['plan']=prev['plan']
+        if kind=='other':continue
+        checks[code]=dict(uid=uid,tag=tag)
+        if not new:continue
         priority=kind in ('local','service') or match
         wanted[code]=dict(uid=uid,tag=tag,a=a,slot=slot,kind=kind,rows=rows,managed=managed,count=len(history),
-                          priority=priority,limited=bool(row['limited'] or row['missing'] or row.get('policy_gap') or
+                          priority=priority,detail=detail,limited=bool(row['limited'] or row['missing'] or row.get('policy_gap') or
                           any(v!='ok' for v in row['bases'].values())))
-    return cases,pending,wanted,counters
+    return cases,pending,wanted,counters,checks
 
 def prepare(key,markers,old,row,lookup=None,policy=''):
-    cases,pending,wanted,counters=evaluate(key,markers,old,row,policy)
-    ids=[v["uid"] for v in wanted.values()]
-    plans={}
-    if ids and lookup:
-        try:
-            values=lookup(ids)
-            if type(values)==list and len(values)==len(ids) and all(t in ('trial','regular','unknown') for t in values):
-                plans=dict(zip(ids,values))
-        except Exception:pass
+    cases,pending,wanted,counters,checks=evaluate(key,markers,old,row,policy)
+    import watch_plans
     now=row['at']
-    row['types']={'requested':len(ids) if lookup else 0,'confirmed':sum(t in ('trial','regular') for t in plans.values()),
-                  'unavailable':bool(ids and lookup and not plans)}
+    plans=watch_plans.refresh(cases,checks,row,lookup)
+    for k,item in pending.items():
+        code=k.split(':')[0]
+        if code in checks and lookup:
+            item['text']='\n'.join('Тип подписки · '+label(checks[code]['tag'],plans[code])
+                            if l.startswith('Тип подписки · ') else l for l in item['text'].splitlines())
     for code,item in wanted.items():
         keyname=code+':'+item['kind']
         if item['priority']:
             for kind, covered in [('ip', item['a']['ip']), ('scan', item['a']['scan'])]:
                 if covered:pending.pop(code+':'+kind, None)
-        pending[keyname]=dict(text=notice(code,item,plans.get(item['uid'])),kind=item['kind'],
+        pending[keyname]=dict(text=notice(code,item,plans.get(code)),kind=item['kind'],
                               urgent=item['priority'],slot=item['slot'])
     # Store only pseudonymous details. Keep ordinary category grouping, but
     # never delay the first confirmed internal event or an escalation.
@@ -169,14 +186,19 @@ def prepare(key,markers,old,row,lookup=None,policy=''):
         if not v['urgent']:last[v['kind']]=now
         size = len(v['text'].encode('utf-16-le')) // 2
         if used + size > 3000:
+            pending[k]=v
             omitted += 1
             urgent += int(v['urgent'])
         else:
             lines.append(v['text'])
             used += size + 2
     if omitted:
-        lines.append(f'Ещё карточек · {omitted}, из них приоритетных · {urgent}. Подробности в журнале ноды.')
+        lines.append(f'Ещё карточек · {omitted}, из них приоритетных · {urgent}. Остальные карточки в очереди.')
     if lines:lines.append('Только наблюдение. Успех доступа и личность не установлены. Блокировок нет.')
+    # Bound backlog. The incident log remains available separately.
+    if len(pending)>256:
+        pending=dict(sorted(pending.items(),key=lambda x:(x[1]['urgent'],x[1]['slot']))[-256:])
+        lines.append('⚠️ Лимит очереди карточек. Часть доступна только в истории.')
     state=dict(old,cases=cases,card_wait=pending,last=last)
     row.update(internal=counters)
     return state,lines

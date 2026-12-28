@@ -44,7 +44,12 @@ def gaps(row, standby=()):
             flags[label] = ", ".join(sorted(bad))
     if row.get("policy_gap"):
         flags["Проверить версию или список служебных адресов"] = names(row["policy_gap"])
-    if row.get("types",{}).get("unavailable"):
+    if row.get('cards_ok') is False:
+        flags['Карточки']='история недоступна'
+    types=row.get("types",{})
+    if types.get("disputed"):
+        flags['Тарифы']='расхождение источников'
+    if types.get('transport') or types.get("unavailable"):
         flags["Тип подписки"] = "сверка недоступна"
     if row["unknown"]:
         flags["Проверка подписок"] = "есть неподтверждённые сигналы"
@@ -75,6 +80,11 @@ def digest(row, history, total, standby=()):
     lines.append("Служебные направления · " + str(sum(bool(v.get("internal",{}).get("service")) for v in data)))
     lines.append("Локальный перебор · " + str(sum(bool(v.get("internal",{}).get("local")) for v in data)))
     lines.append("Один профиль на разных нодах · " + str(sum(bool(v.get("multi_profiles")) for v in data)))
+    for key,label in (('burst','Всплески'),('denied','Внутренние отказы'),('blocked','Много запретов'),('p2p','Метки P2P')):
+        count=sum(bool(v.get('internal',{}).get(key)) for v in data)
+        if count:lines.append(f'{label} · интервалов {count}')
+    import watch_plans
+    lines+=['',*watch_plans.totals(data)]
     weak = sum(bool(gaps(v, standby)) for v in data)
     issues = gaps(row, standby)
     if weak or issues or len(data)<288:
@@ -136,7 +146,7 @@ def plan(row, history, old, markers, total, standby=(), daily_handled=False):
     return state, "\n\n".join(chunks)
 
 
-def dispatch(row, history, old, markers, total, save, send, standby=(), daily_handled=False, notes=()):
+def dispatch(row, history, old, markers, total, save, send, standby=(), daily_handled=False, notes=(), pages=None, context=None):
     """One attempt per run. Do not retry an uncertain delivery automatically."""
     now = row["at"]
     state, summary = plan(row, history, old, markers, total, standby, daily_handled)
@@ -151,7 +161,7 @@ def dispatch(row, history, old, markers, total, save, send, standby=(), daily_ha
     state["review_log"] = review[-64:]
     text = "\n\n".join([*notes, *([summary] if summary else [])])
     if text:
-        if queue and len((queue[-1]["text"]+text).encode("utf-16-le")) <= 7000:
+        if queue and not pages and not queue[-1].get("pages") and len((queue[-1]["text"]+text).encode("utf-16-le")) <= 7000:
             queue[-1] = dict(queue[-1], text=queue[-1]["text"]+"\n\n"+text)
         else:
             while text:
@@ -162,6 +172,11 @@ def dispatch(row, history, old, markers, total, save, send, standby=(), daily_ha
                     end = text.rfind("\n\n", 0, end) if "\n\n" in text[:end] else end
                 queue.append(dict(at=now, text=text[:end]))
                 text = text[end:].lstrip("\n")
+        if pages and summary and '🛡 Сторож · мониторинг за сутки' in summary:
+            for entry in reversed(queue):
+                if '🛡 Сторож · мониторинг за сутки' in entry['text']:
+                    entry['pages']=pages
+                    break
     # Keep the refused head, then compact the oldest backlog on a prolonged outage.
     if len(queue) > 128:
         cut = len(queue) - 127
@@ -176,6 +191,8 @@ def dispatch(row, history, old, markers, total, save, send, standby=(), daily_ha
     first = queue.pop(0)
     state.update(result="review", attempted=now, inflight=first)
     save(state)
+    if context is not None:
+        context['pages']=first.get('pages')
     status, delay = send(first["text"])
     state.pop("inflight")
     if status in ("429", "not_sent"):

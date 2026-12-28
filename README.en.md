@@ -9,6 +9,19 @@ It looks at your VPN the way a client inside Russia sees it and tells you in Tel
 
 **Telegram cards** · Scheduled summaries link to individual sections. A single VPN outage has diagnostics and, when available, a 24-hour history. The owner can pause repeats for that incident for 12 hours. Confirmed changes and recovery still arrive. The existing optional Telegram handler serves the buttons. Without a recent successful poll, the monitor sends full text. [Setup and checks (RU)](GUIDE.md#карточки-telegram)
 
+### Watch · from signal to incident
+
+[Watch setup and limits (RU)](WATCH.md) · [Telegram controls (RU)](WATCH.md#карточки-в-telegram)
+
+| Signal | Operator view |
+| --- | --- |
+| One profile across several nodes | Correlated five-minute windows, minute-by-minute counts, bursts, denied requests and service destinations. |
+| Possible scanning | A risk score with context from IP lists, P2P tags and typical game or call ports. A match alone cannot establish identity. |
+| Subscription type | An optional local adapter checks flagged profiles. Transient errors, unknown results and conflicting labels trigger retries while the signal persists. A non-trial plan does not establish payment. |
+| Operator review | Private Telegram buttons open history and record observations, confirmations, false positives and closures. Four daily pages cover checks, profiles, external signals and protection status. |
+
+Watch runs in observation mode. It does not block users. Update the center before the node collectors. Buttons and type lookup are separate opt-ins. Multi-node installations require an authenticated transport for encrypted snapshots.
+
 ### Monitoring fixes
 
 | Event | Watchdog behavior |
@@ -33,7 +46,6 @@ Update `shieldbot.py` and `blockwatch.py` on the monitor and `shield_ctl.py` on 
 
 </div>
 
-> [Optional five-minute monitoring](WATCH.md) correlates confirmed profiles across nodes. It runs in observation mode. Encrypted multi-node snapshots require a separate authenticated transport.
 
 ## Upgrade notes
 
